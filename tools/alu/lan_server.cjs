@@ -20,6 +20,7 @@ const CORE = path.join(OUT, 'xmas_taxi_libretro.so');
 const LOGDIR = path.join(OUT, 'lan-logs');
 const HTTP_PORT = 8765, LOG_PORT = 8766, DISCOVER_PORT = 8767;
 
+let lastCoreAt = 0;
 const stamp = () => new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
 const say = (...a) => console.log(`[lan ${new Date().toLocaleTimeString()}]`, ...a);
 fs.mkdirSync(LOGDIR, { recursive: true });
@@ -41,6 +42,7 @@ http
     if (req.url === '/core') {
       fs.stat(CORE, (err, st) => {
         if (err) { res.writeHead(404); res.end('no core built'); say('core requested but not built'); return; }
+        lastCoreAt = Date.now();
         say(`core -> ${req.socket.remoteAddress} (${st.size} bytes, built ${st.mtime.toLocaleTimeString()})`);
         res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': st.size });
         fs.createReadStream(CORE).pipe(res);
@@ -61,13 +63,20 @@ net
     const arch = fs.createWriteStream(path.join(LOGDIR, `${name}.txt`));
     say(`log stream from ${sock.remoteAddress} -> build/alu/lan-log.txt`);
     let pending = '';
+    const t0 = Date.now();
+    const head = `=== log opened ${new Date().toLocaleTimeString()}${lastCoreAt ? `, ${((t0 - lastCoreAt) / 1000).toFixed(1)} s after the core was sent` : ''} ===\n`;
+    live.write(head);
+    arch.write(head);
     sock.on('data', (d) => {
-      live.write(d);
-      arch.write(d);
-      // echo the interesting lines to the console
+      // every line is stamped with its arrival time (seconds since the log opened);
+      // the interesting ones are echoed to the console
       pending += d.toString('utf8');
       const lines = pending.split('\n');
       pending = lines.pop();
+      const t = `[${((Date.now() - t0) / 1000).toFixed(1).padStart(6)}] `;
+      const out = lines.map((l) => t + l + '\n').join('');
+      live.write(out);
+      arch.write(out);
       for (const l of lines) if (/^\[(bench|perf|loader|app|fbo|world|stage)\]|CRASH|#\d+ 0x/.test(l)) console.log('  ' + l);
     });
     sock.on('close', () => { say('log stream closed (game exited)'); live.end(); arch.end(); });
