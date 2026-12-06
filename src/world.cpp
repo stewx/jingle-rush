@@ -181,7 +181,52 @@ struct Gen {
         float xc = line(i), zc = line(j);
         topQuad(B(TEX_ROAD), xc - hw, zc - hw, xc + hw, zc + hw, y, {0.12f, 0}, {0.12f, 0.5f}, {0.18f, 0.5f}, {0.18f, 0});
       }
+    jumpRamps();
     flush();
+  }
+
+  // Jump humps on the centre line of some streets (between the lanes, so traffic passes them)
+  // and big kickers wherever a street meets the river without a bridge.
+  void hump(V3 c, V3 f) {
+    const float L = 6.f, W = 2.5f, H = 1.5f;
+    float yaw = std::atan2(f.x, f.z);
+    ramp(c - f * (L * 0.5f), yaw, L, W, H, false);
+    ramp(c + f * (L * 0.5f), yaw + kPi, L, W, H, false);
+    MeshBuilder& wb = B(TEX_WHITE);  // glowing lip so it reads at night
+    wb.col = C4(255, 200, 40);
+    wb.emi = 0.9f;
+    V3 side(f.z, 0, -f.x);
+    V3 a = c + side * (W * 0.5f), b = c - side * (W * 0.5f);
+    V3 mn(std::min(a.x, b.x) - 0.12f, H - 0.02f, std::min(a.z, b.z) - 0.12f), mx(std::max(a.x, b.x) + 0.12f, H + 0.1f, std::max(a.z, b.z) + 0.12f);
+    wb.box(mn + V3(0, c.y, 0), mx + V3(0, c.y, 0));
+    wb.emi = 0;
+    // chevron posts on the approach
+    for (int e = -1; e <= 1; e += 2) {
+      V3 p = c + f * (e * (L + 1.2f));
+      wb.col = C4(220, 30, 35);
+      wb.boxC(p + V3(0, 0.35f, 0), V3(0.18f, 0.35f, 0.18f));
+      wb.col = C4(245, 245, 245);
+      wb.boxC(p + V3(0, 0.78f, 0), V3(0.18f, 0.08f, 0.18f));
+      glow(p + V3(0, 0.95f, 0), 1.0f, C4(255, 200, 60), true);
+    }
+  }
+
+  void jumpRamps() {
+    float hw = kRoadW * 0.5f, y = 0.02f;
+    for (int j = 0; j <= kBlocks; j++)
+      for (int i = 0; i < kBlocks; i++) {
+        float xa = line(i) + hw, xb = line(i + 1) - hw;
+        if (w.hRoad[j][i] == '-' && r.chance(0.35f)) hump({(xa + xb) * 0.5f + r.range(-8.f, 8.f), y, line(j)}, {1, 0, 0});
+        if (w.vRoad[i][j] != ' ' && r.chance(0.35f)) hump({line(j), y, (xa + xb) * 0.5f + r.range(-8.f, 8.f)}, {0, 0, 1});
+      }
+    // river jumps: streets that end at the river (no bridge) get a kicker over the water
+    const float L = 14.f, W = 7.f, H = 4.f, prom = 3.f;
+    float rx0 = blockMin(kRiverCol), rx1 = blockMax(kRiverCol);
+    for (int j = 0; j <= kBlocks; j++) {
+      if (w.hRoad[j][kRiverCol] == '=') continue;
+      if (kRiverCol > 0 && w.hRoad[j][kRiverCol - 1] != ' ') ramp({rx0 + prom - L * 0.5f, 0, line(j)}, kPi / 2, L, W, H);
+      if (kRiverCol + 1 < kBlocks && w.hRoad[j][kRiverCol + 1] != ' ') ramp({rx1 - prom + L * 0.5f, 0, line(j)}, -kPi / 2, L, W, H);
+    }
   }
 
   void crosswalks(float a, float b, float c, bool alongX) {
@@ -792,7 +837,7 @@ struct Gen {
   }
 
   // ------------------------------------------------------------ shared park bits
-  void ramp(V3 c, float yaw, float L, float W, float H) {
+  void ramp(V3 c, float yaw, float L, float W, float H, bool lights = true) {
     Ramp rp{c, yaw, L, W, H};
     w.ramps.push_back(rp);
     M4 M = M4::translate(c) * M4::rotY(yaw);
@@ -810,7 +855,7 @@ struct Gen {
     }
     wb.quad({-W / 2, 0, L / 2}, {W / 2, 0, L / 2}, {W / 2, H, L / 2}, {-W / 2, H, L / 2}, 0, 0, 0, 0);
     wb.col = C4(255, 200, 40); wb.emi = 0.8f;
-    for (int i = 0; i < 2; i++) {
+    for (int i = 0; i < (lights ? 2 : 0); i++) {
       float zz = -L / 2 + 0.6f, xx = (i ? 1 : -1) * (W / 2 - 0.3f);
       wb.boxC({xx, 0.4f, zz}, {0.15f, 0.4f, 0.15f});
       glow(M.point({xx, 0.9f, zz}), 1.2f, C4(255, 200, 60), false);
