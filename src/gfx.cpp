@@ -358,7 +358,7 @@ void main() { vWP = aPos; gl_Position = uVP * vec4(aPos, 1.0); })";
 
 static const char* kWaterFS = FS_PREC R"(
 uniform vec3 uCam, uMoonDir, uFogCol; uniform float uFogD, uTime;
-uniform sampler2D uLM; uniform vec2 uLMOrigin, uLMInv, uBank;
+uniform sampler2D uLM, uRiv; uniform vec2 uLMOrigin, uLMInv, uBank;
 varying vec3 vWP;
 float h(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 float n2(vec2 p) { vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f);
@@ -389,10 +389,21 @@ void main() {
   vec3 deep = vec3(0.006, 0.02, 0.05);
   vec3 col = deep * (1.0 - fres) + (sky * 0.7 + (lm + lm2) * 0.9) * fres + moon;
   col += lm * 0.12;
-  // foam and ice slush along the stone banks
+  // half-frozen: jagged ice shelves along both banks (see the cheap shader), slush at their edge
+  vec4 t1 = texture2D(uRiv, p * 0.03);
+  vec4 t2 = texture2D(uRiv, p * 0.006 + vec2(0.37, 0.11));
   float db = min(vWP.x - uBank.x, uBank.y - vWP.x);
-  float foam = smoothstep(1.6, 0.0, db + (n2(p * 1.3 + vec2(0.0, -uTime)) - 0.5) * 1.4);
-  col = mix(col, vec3(0.75, 0.82, 0.95), foam * 0.6);
+  float iceW = 4.0 + t2.r * 9.0 + (t1.r - 0.5) * 4.0;
+  float ice = smoothstep(iceW + 0.25, iceW - 0.25, db);
+  float rim = smoothstep(1.4, 0.0, abs(db - iceW - 0.2 + (n2(p * 1.3 + vec2(0.0, -uTime)) - 0.5) * 0.8));
+  float streak = texture2D(uRiv, vec2(p.x * 0.05, p.y * 0.012 - uTime * 0.03)).b;
+  col += vec3(0.08, 0.12, 0.2) * smoothstep(0.55, 0.8, streak) * (1.0 - fres);
+  vec3 lmi = texture2D(uLM, (p - uLMOrigin) * uLMInv).rgb;
+  vec3 iceCol = mix(vec3(0.30, 0.40, 0.60), vec3(0.62, 0.68, 0.82), smoothstep(0.45, 0.75, t1.a));
+  iceCol *= 1.0 - t1.g * 0.55;
+  iceCol += lmi * 0.8 + moon * 0.3 * t1.a;
+  col = mix(col, iceCol, ice);
+  col = mix(col, vec3(0.74, 0.80, 0.93) + lmi * 0.5, rim * (0.45 + 0.4 * t1.r));
   float fd = dist * uFogD;
   gl_FragColor = vec4(mix(col, uFogCol, 1.0 - exp(-fd * fd)), 1.0);
 })";
@@ -503,16 +514,30 @@ void main() {
 })";
 static const char* kWaterCheapFS = R"(
 precision mediump float;
-uniform vec3 uFogCol; uniform float uTime; uniform sampler2D uLM; uniform vec2 uLMOrigin, uLMInv, uBank;
+uniform vec3 uFogCol; uniform float uTime; uniform sampler2D uLM, uRiv; uniform vec2 uLMOrigin, uLMInv, uBank;
 varying vec3 vWP; varying float vFres; varying float vFog;
 void main() {
   vec2 p = vWP.xz;
+  // half-frozen river: jagged ice shelves along both banks, an open channel down the middle
+  vec4 t1 = texture2D(uRiv, p * 0.03);
+  vec4 t2 = texture2D(uRiv, p * 0.006 + vec2(0.37, 0.11));
+  float db = min(p.x - uBank.x, uBank.y - p.x);
+  float iceW = 4.0 + t2.r * 9.0 + (t1.r - 0.5) * 4.0;
+  float ice = smoothstep(iceW + 0.3, iceW - 0.3, db);
+  float rim = smoothstep(1.4, 0.0, abs(db - iceW - 0.2));
   vec2 g = vec2(0.12, 0.99) * cos(dot(vec2(0.12, 0.99), p) * 0.7 + uTime * 1.8) * 0.05
          + vec2(-0.6, 0.8) * cos(dot(vec2(-0.6, 0.8), p) * 1.9 + uTime * 2.6) * 0.035;
-  vec3 lm = texture2D(uLM, (p + g * 90.0 - uLMOrigin) * uLMInv).rgb;
-  vec3 col = vec3(0.006, 0.02, 0.05) * (1.0 - vFres) + (vec3(0.15, 0.22, 0.5) * 0.7 + lm * 1.6) * vFres + lm * 0.12;
-  float db = min(vWP.x - uBank.x, uBank.y - vWP.x);
-  col = mix(col, vec3(0.75, 0.82, 0.95), smoothstep(1.2, 0.0, db) * 0.6);
+  vec3 lm = texture2D(uLM, (p + g * (90.0 * (1.0 - ice)) - uLMOrigin) * uLMInv).rgb;
+  // open water: dark, sky and town lights reflected, pale streaks drifting downstream
+  float streak = texture2D(uRiv, vec2(p.x * 0.05, p.y * 0.012 - uTime * 0.03)).b;
+  vec3 water = vec3(0.006, 0.02, 0.05) * (1.0 - vFres) + (vec3(0.15, 0.22, 0.5) * 0.7 + lm * 1.6) * vFres + lm * 0.12;
+  water += vec3(0.10, 0.15, 0.24) * smoothstep(0.55, 0.8, streak);
+  // ice: blue-grey with snow drifts and dark cracks, lit by the street lights
+  vec3 iceCol = mix(vec3(0.30, 0.40, 0.60), vec3(0.62, 0.68, 0.82), smoothstep(0.45, 0.75, t1.a));
+  iceCol *= 1.0 - t1.g * 0.55;
+  iceCol += lm * 0.8;
+  vec3 col = mix(water, iceCol, ice);
+  col = mix(col, vec3(0.74, 0.80, 0.93) + lm * 0.5, rim * (0.45 + 0.4 * t1.r));
   gl_FragColor = vec4(mix(col, uFogCol, vFog), 1.0);
 })";
 
@@ -1010,6 +1035,9 @@ void drawWater(const Camera& cam, const Env& env, float x0, float z0, float x1, 
   glUniform2f(glGetUniformLocation(sWaterProg, "uLMInv"), env.lmInvSize.x, env.lmInvSize.y);
   glUniform2f(glGetUniformLocation(sWaterProg, "uBank"), bank0, bank1);
   glUniform1i(glGetUniformLocation(sWaterProg, "uLM"), 1);
+  glUniform1i(glGetUniformLocation(sWaterProg, "uRiv"), 2);
+  glActiveTexture(GL_TEXTURE2);
+  glBindTexture(GL_TEXTURE_2D, sTex[TEX_RIVER]);
   glActiveTexture(GL_TEXTURE1);
   glBindTexture(GL_TEXTURE_2D, env.lightmap);
   glActiveTexture(GL_TEXTURE0);
@@ -1271,6 +1299,35 @@ void buildTextures() {
         im.set(x, y, v * 0.94f, v * 0.97f, v, 1);
       }
     sTex[TEX_ROOF] = makeTexture(256, 256, im.px.data(), true, true);
+  }
+  {  // river: ice-edge noise, crack network, flow streaks, snow patches (all tiling)
+    const int N = 256, C = 8;  // C x C jittered crack cells
+    Img im(N, N);
+    Rng r(31);
+    float cx[C][C], cy[C][C];
+    for (int j = 0; j < C; j++)
+      for (int i = 0; i < C; i++) { cx[j][i] = (i + r.range(0.15f, 0.85f)) * N / C; cy[j][i] = (j + r.range(0.15f, 0.85f)) * N / C; }
+    for (int y = 0; y < N; y++)
+      for (int x = 0; x < N; x++) {
+        float edge = tileNoise(x / 48.f, y / 48.f, N / 48.f) * 0.65f + tileNoise(x / 12.f, y / 12.f, N / 12.f) * 0.35f;
+        // distance to the nearest two cell centres (wrapping): cracks where they are equal
+        float d1 = 1e9f, d2 = 1e9f;
+        int ci = x * C / N, cj = y * C / N;
+        for (int dj = -1; dj <= 1; dj++)
+          for (int di = -1; di <= 1; di++) {
+            int ii = ((ci + di) % C + C) % C, jj = ((cj + dj) % C + C) % C;
+            float px = cx[jj][ii] + (ci + di - ii) * (float)N / C - (ci + di < 0 ? 0 : 0);
+            float py = cy[jj][ii] + (cj + dj - jj) * (float)N / C;
+            float dx = px - x, dy = py - y, d = std::sqrt(dx * dx + dy * dy);
+            if (d < d1) { d2 = d1; d1 = d; } else if (d < d2) d2 = d;
+          }
+        float wob = tileNoise(x / 6.f, y / 6.f, N / 6.f);
+        float crack = saturate(1.f - (d2 - d1 + (wob - 0.5f) * 3.f) / 2.2f);
+        float streak = tileNoise(x / 5.f, y / 40.f, N / 5.f);  // stretched along v (= downstream)
+        float snow = tileNoise(x / 20.f, y / 20.f, N / 20.f);
+        im.set(x, y, edge, crack, streak, snow);
+      }
+    sTex[TEX_RIVER] = makeTexture(N, N, im.px.data(), true, true);
   }
 }
 

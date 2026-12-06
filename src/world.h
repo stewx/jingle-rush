@@ -75,6 +75,10 @@ struct World {
   std::vector<Box2> raised;   // ground at curb height (blocks + merged fills)
   std::vector<Box2> water;    // for the minimap
   Box2 river{0, 0, 0, 0, 0};  // drawn surface (x0..x1 = banks), h = water height
+  // ice floes drifting down the open channel (positions advance with time when drawn)
+  struct Floe { float x, z0, yaw, spin, scale, speed; int model; };
+  std::vector<Floe> floes;
+  Model floeModels[3];
   std::vector<Box2> green;    // parks, for the minimap
   std::vector<Circle> ice;    // frozen ponds (slippery)
   std::vector<Spot> spots;

@@ -1221,10 +1221,46 @@ struct Gen {
     float mn = minCoord(), mx = maxCoord(), e0 = mn - 260, e1 = mx + 260;
     MeshBuilder& wt = B(TEX_WHITE);
     w.river = {rx0, e0, rx1, e1, kWater};  // the surface itself is drawn by the water shader
-    for (int k = 0; k < 90; k++) {  // floating ice floes
-      float x = r.range(rx0 + prom + 2, rx1 - prom - 2), z = r.range(mn - 60, mx + 60), s = r.range(0.8f, 2.6f);
-      wt.col = C4(225, 235, 250);
-      wt.boxC({x, kWater + 0.05f, z}, {s, 0.08f, s * r.range(0.5f, 1.2f)}, 4 | 1 | 2 | 16 | 32);
+    (void)wt;
+    w.floes.clear();
+    for (int k = 0; k < 70; k++) {  // ice floes riding the open channel down the middle
+      World::Floe f;
+      f.x = r.range(rx0 + prom + 13, rx1 - prom - 13);
+      f.z0 = r.range(0, 1);
+      f.yaw = r.range(0, 6.28f);
+      f.spin = r.range(-0.08f, 0.08f);
+      f.scale = r.range(0.7f, 2.2f);
+      f.speed = r.range(0.9f, 1.6f);
+      f.model = r.irange(0, 2);
+      w.floes.push_back(f);
+    }
+    for (int m = 0; m < 3; m++) {  // irregular slabs: blue-white sides, snowy tops
+      MeshBuilder fb;
+      std::vector<V2> prof;
+      int n = 6 + m;
+      for (int i = 0; i < n; i++) {
+        float a = i * 6.2832f / n + r.range(-0.25f, 0.25f), rad = r.range(0.7f, 1.2f);
+        prof.push_back({std::cos(a) * rad, std::sin(a) * rad * r.range(0.6f, 1.f)});
+      }
+      // extrude along y: build the slab as a short prism (profile in x/z)
+      fb.col = C4(150, 185, 220);
+      fb.emi = 0.05f;
+      for (int i = 0; i < n; i++) {
+        V2 a = prof[i], b = prof[(i + 1) % n];
+        fb.quad({b.x, -0.2f, b.y}, {a.x, -0.2f, a.y}, {a.x, 0.16f, a.y}, {b.x, 0.16f, b.y}, 0, 0, 0, 0);
+      }
+      fb.col = C4(240, 245, 255);
+      fb.emi = 0;
+      uint16_t c0 = fb.vert({0, 0.2f, 0}, {0, 1, 0}, 0, 0);
+      for (int i = 0; i < n; i++) {
+        V2 a = prof[i], b = prof[(i + 1) % n];
+        uint16_t ia = fb.vert({a.x, 0.16f, a.y}, {0, 1, 0}, 0, 0), ib = fb.vert({b.x, 0.16f, b.y}, {0, 1, 0}, 0, 0);
+        fb.tri(c0, ib, ia);
+      }
+      const gfx::MeshWarp* warp = gfx::gWarp;  // a moving model: not bent onto the hills
+      gfx::gWarp = nullptr;
+      gfx::addToModel(w.floeModels[m], fb, TEX_WHITE);
+      gfx::gWarp = warp;
     }
     w.water.push_back({rx0, mn, rx1, mx, 0});
     std::vector<std::pair<float, float>> spans;
@@ -1283,6 +1319,55 @@ struct Gen {
         int q = 0;
         for (float gz = cz0; gz < cz1; gz += 0.9f) glow({(bx0 + bx1) / 2, kCurb + 1.1f, gz}, 0.4f, kLightCols[q++ % 6], true);
         if (s == 0) w.boxes.push_back({rx0 + prom - 0.3f, cz0, rx1 - prom + 0.3f, cz1, 1.0f});  // keep out of the water
+        {  // icicles hanging off the bank wall, a snow lip along its top
+          MeshBuilder& ib = B(TEX_WHITE);
+          float wx = s ? px0 : px1, out = s ? -1.f : 1.f;
+          ib.col = C4(235, 240, 250);
+          ib.box({std::min(wx, wx + out * 0.25f), kCurb - 0.12f, cz0}, {std::max(wx, wx + out * 0.25f), kCurb + 0.02f, cz1}, 1 | 2 | 4 | 8);
+          ib.col = C4(190, 215, 240);
+          ib.emi = 0.12f;
+          for (float iz = cz0 + 0.6f; iz < cz1 - 0.4f; iz += r.range(0.9f, 1.8f)) {
+            float len = r.range(0.25f, 1.0f);
+            ib.cylinder({wx + out * 0.12f, kCurb - 0.12f - len, iz}, 0.f, r.range(0.06f, 0.11f), len, 4, false);
+          }
+          ib.emi = 0;
+        }
+        // rowboats frozen into the ice shelf, and a wooden jetty
+        for (int k = 0; k < 2; k++) {
+          float bz = r.range(cz0 + 10, cz1 - 10);
+          if (cz1 - cz0 < 30) break;
+          float bxw = (s ? px0 : px1) + (s ? -1.f : 1.f) * r.range(2.5f, 4.5f);
+          static const C4 paints[] = {C4(170, 40, 35), C4(40, 110, 80), C4(40, 80, 150), C4(200, 160, 60)};
+          MeshBuilder& bb = B(TEX_WHITE);
+          M4 sv = bb.xf;
+          bb.xf = M4::translate({bxw, kWater - 0.05f, bz}) * M4::rotY(r.range(-0.6f, 0.6f)) * M4::rotZ(r.range(-0.12f, 0.12f));
+          bb.col = paints[r.next() % 4];
+          bb.extrude({{-0.75f, 0.55f}, {-0.45f, 0.0f}, {0.45f, 0.0f}, {0.75f, 0.55f}}, -1.7f, 1.7f);  // hull (beam across z)
+          bb.col = C4(60, 45, 35);
+          bb.box({-1.6f, 0.15f, -0.6f}, {1.6f, 0.5f, 0.6f}, 4);
+          bb.col = C4(150, 105, 60);
+          bb.box({-0.15f, 0.4f, -0.68f}, {0.15f, 0.48f, 0.68f});
+          bb.col = C4(240, 245, 255);
+          bb.box({-1.3f, 0.48f, -0.5f}, {1.3f, 0.56f, 0.5f}, 4);
+          bb.xf = sv;
+        }
+        if (cz1 - cz0 > 40) {
+          MeshBuilder& jb = B(TEX_WHITE);
+          float jz = r.range(cz0 + 12, cz1 - 12), wx = s ? px0 : px1, out = s ? -1.f : 1.f;
+          float jx0 = std::min(wx, wx + out * 7.f), jx1 = std::max(wx, wx + out * 7.f);
+          jb.col = C4(120, 85, 55);
+          jb.box({jx0, kCurb - 0.35f, jz - 1.2f}, {jx1, kCurb - 0.2f, jz + 1.2f});
+          for (float t = 1.f; t <= 7.f; t += 2.f)
+            for (float sz : {-1.1f, 1.1f}) {
+              float x = wx + out * t;
+              jb.col = C4(90, 65, 45);
+              jb.box({x - 0.12f, kWater - 0.4f, jz + sz - 0.12f}, {x + 0.12f, kCurb + 0.3f, jz + sz + 0.12f}, 1 | 2 | 4 | 16 | 32);
+            }
+          jb.col = C4(240, 245, 255);
+          jb.box({jx0 + 0.2f, kCurb - 0.2f, jz - 1.0f}, {jx1 - 0.2f, kCurb - 0.12f, jz + 1.0f}, 4);
+          glow({wx + out * 6.8f, kCurb + 0.5f, jz + 1.1f}, 1.4f, C4(255, 200, 120), false);
+          glow({wx + out * 6.8f, kCurb + 0.5f, jz - 1.1f}, 1.4f, C4(255, 200, 120), false);
+        }
       }
     }
     // stone abutments under the bridge ends
@@ -2076,6 +2161,17 @@ void World::draw(const gfx::Camera& cam, const gfx::Env& env) const {
     gfx::drawWater(cam, env, river.x0 + prom - 0.2f, river.z0, river.x1 - prom + 0.2f, river.z1, river.h, river.x0 + prom, river.x1 - prom);
   }
   gfx::beginWorld(cam, env);  // back to the general world program for vehicles, people, ...
+  if (!floes.empty() && !(gfx::gQ.skip & gfx::SKIP_PROPS)) {
+    // floes drift downstream (+z) and wrap around a stretch of river centred on the camera
+    const float span = 360.f;
+    for (const Floe& f : floes) {
+      float z = cam.eye.z - span * 0.5f + std::fmod(f.z0 * span + env.time * f.speed - (cam.eye.z - span * 0.5f) + span * 64.f, span);
+      if (z < river.z0 || z > river.z1) continue;
+      V3 p(f.x, river.h + 0.02f + 0.04f * std::sin(env.time * 1.3f + f.z0 * 20.f), z);
+      if (lenXZ(p - cam.eye) > 170.f || !cam.visible(p - V3(3, 1, 3), p + V3(3, 1, 3))) continue;
+      gfx::drawModel(floeModels[f.model], M4::translate(p) * M4::rotY(f.yaw + env.time * f.spin) * M4::scale({f.scale, f.scale, f.scale}), false);
+    }
+  }
 }
 
 void World::drawGlows(const gfx::Camera& cam, const gfx::Env& env) const {

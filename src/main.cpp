@@ -330,6 +330,8 @@ int main(int, char**) {
   gLast = SDL_GetPerformanceCounter();
 #ifdef __EMSCRIPTEN__
   if (EM_ASM_INT({ return location.search.indexOf('autopilot') >= 0 ? 1 : 0; })) gameSetAutopilot(true);
+  // ?cheap: the cabinet's shader set (per-vertex lighting, simple water), to preview it on a PC
+  if (EM_ASM_INT({ return location.search.indexOf('cheap') >= 0 ? 1 : 0; })) { gfx::gQ.cheapShaders = true; gfx::applyQuality(); }
   EM_ASM({ if (typeof onGameReady === 'function') onGameReady(); });
   emscripten_set_main_loop(frame, 0, 1);
 #else
