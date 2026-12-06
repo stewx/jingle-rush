@@ -1,3 +1,4 @@
+#include <chrono>
 #include <map>
 #include "world.h"
 #include <algorithm>
@@ -1512,7 +1513,18 @@ struct Gen {
 
 static float townHills(float x, float z);
 
+static double bootClock() {
+  using namespace std::chrono;
+  return duration<double>(steady_clock::now().time_since_epoch()).count();
+}
+
 void World::generate(uint32_t seed) {
+  double tg0 = bootClock(), tg = tg0;
+  auto lap = [&](const char* what) {
+    double t = bootClock();
+    printf("[boot] %-22s %5.2f s\n", what, t - tg);
+    tg = t;
+  };
   // ---- parse the town map
   for (int j = 0; j <= kBlocks; j++) {
     const char* row = kTownMap[2 * j];
@@ -1563,11 +1575,14 @@ void World::generate(uint32_t seed) {
   gfx::gWarp = &warp;
   Gen g(*this, seed);
   g.run();
+  lap("town geometry");
   buildGrid();
+  lap("collision grid");
   gfx::MeshWarp propWarp;  // props: bend only (they are small, and their index ranges must not change)
   propWarp.h = warp.h;
   gfx::gWarp = &propWarp;
   rebuildProps(-1);
+  lap("prop meshes");
   gfx::gWarp = nullptr;
   propGlowAll.clear(); propTwAll.clear();
   rebuildPropGlows();
@@ -1613,6 +1628,8 @@ void World::generate(uint32_t seed) {
   }
   const Edge& we = edges[nearestEdge(workshop.pos)];
   workshop.na = we.a; workshop.nb = we.b;
+  lap("finish");
+  printf("[boot] world total          %5.2f s\n", bootClock() - tg0);
 }
 
 bool World::road(int i, int j, int d) const {

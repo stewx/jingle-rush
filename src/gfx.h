@@ -71,7 +71,6 @@ struct MeshBuilder {
 namespace gfx {
 bool init();
 GLuint makeProgram(const char* vs, const char* fs, std::initializer_list<const char*> attribs);
-void buildTextures();
 GLuint texture(int t);
 void upload(Mesh& m, const MeshBuilder& b);
 void addToModel(Model& mdl, MeshBuilder& b, int tex);  // uploads and clears b
@@ -88,6 +87,10 @@ extern WarpStats gWarpStats;
 extern const MeshWarp* gWarp;
 void destroy(Model& m);
 GLuint makeTexture(int w, int h, const uint8_t* rgba, bool mips, bool repeat);
+// init() starts generating the textures (on worker threads in the cabinet build);
+// finishTextures() waits for them and uploads them. Call it before drawing anything.
+void startTextures();
+void finishTextures();
 GLuint makeAlphaTexture(int w, int h, const uint8_t* a);
 
 // --- frame / camera state ---

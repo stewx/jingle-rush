@@ -1,3 +1,8 @@
+#include <atomic>
+#include <chrono>
+#ifdef XT_LIBRETRO
+#include <thread>
+#endif
 #include "gfx.h"
 #include <cstdio>
 #include <cmath>
@@ -544,26 +549,18 @@ void main() {
 static const char* kTintVS = R"(attribute vec2 aPos; void main() { gl_Position = vec4(aPos, 0.0, 1.0); })";
 static const char* kTintFS = R"(precision mediump float; uniform vec4 uCol; void main() { gl_FragColor = uCol; })";
 
+static void to16(const uint8_t* rgba, int w, int h, bool opaque, std::vector<uint8_t>& out);
 GLuint makeTexture(int w, int h, const uint8_t* rgba, bool mips, bool repeat) {
   GLuint t;
   glGenTextures(1, &t);
   glBindTexture(GL_TEXTURE_2D, t);
   if (gQ.tex16 && rgba && w * h > 64) {
     // 16-bit texels halve the memory traffic of every texture fetch. Opaque textures go to
-    // RGB565, ones whose alpha matters (alpha = lit/unlit mask) to RGBA4444; an ordered
-    // dither hides the lost bits.
+    // RGB565, ones whose alpha matters (alpha = lit/unlit mask) to RGBA4444.
     bool opaque = true;
     for (int i = 0; i < w * h && opaque; i++) opaque = rgba[i * 4 + 3] == 255;
-    static const int bayer[4][4] = {{0, 8, 2, 10}, {12, 4, 14, 6}, {3, 11, 1, 9}, {15, 7, 13, 5}};
-    std::vector<uint16_t> px((size_t)w * h);
-    for (int y = 0; y < h; y++)
-      for (int x = 0; x < w; x++) {
-        const uint8_t* s = rgba + ((size_t)y * w + x) * 4;
-        float d = (bayer[y & 3][x & 3] + 0.5f) / 16.f - 0.5f;
-        auto q = [&](int v, int bits) { int m = (1 << bits) - 1; int r = (int)(v / 255.f * m + d + 0.5f); return r < 0 ? 0 : r > m ? m : r; };
-        px[(size_t)y * w + x] = opaque ? (uint16_t)(q(s[0], 5) << 11 | q(s[1], 6) << 5 | q(s[2], 5))
-                                       : (uint16_t)(q(s[0], 4) << 12 | q(s[1], 4) << 8 | q(s[2], 4) << 4 | q(s[3], 4));
-      }
+    std::vector<uint8_t> px;
+    to16(rgba, w, h, opaque, px);
     glPixelStorei(GL_UNPACK_ALIGNMENT, 2);
     if (opaque) glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, w, h, 0, GL_RGB, GL_UNSIGNED_SHORT_5_6_5, px.data());
     else glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_SHORT_4_4_4_4, px.data());
@@ -607,7 +604,10 @@ void applyQuality() {
   }
 }
 
+static double clkSec() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+
 bool init() {
+  double t0 = clkSec();
   sWorldProg = sWorldFull = makeProgram(kWorldVS, kWorldFS, {"aPos", "aNrm", "aCol", "aUV"});
   sWorldCheap = makeProgram(kWorldCheapVS, kWorldCheapFS, {"aPos", "aNrm", "aCol", "aUV"});
   sWorldStatic = makeProgram(kWorldStaticVS, kWorldStaticFS, {"aPos", "aNrm", "aCol", "aUV"});
@@ -619,6 +619,7 @@ bool init() {
   sWaterProg = sWaterFull = makeProgram(kWaterVS, kWaterFS, {"aPos"});
   sTintProg = makeProgram(kTintVS, kTintFS, {"aPos"});
   glGenBuffers(1, &sStreamVbo);
+  printf("[boot]   shaders               %5.2f s\n", clkSec() - t0);
 
   // sky sphere
   MeshBuilder sb;
@@ -638,7 +639,7 @@ bool init() {
   glBindBuffer(GL_ARRAY_BUFFER, sQuadVbo);
   glBufferData(GL_ARRAY_BUFFER, sizeof q, q, GL_STATIC_DRAW);
 
-  buildTextures();
+  startTextures();  // finished by finishTextures() once the town is built
   return true;
 }
 
@@ -1120,6 +1121,19 @@ void drawScreenTint(float r, float g, float b, float a) {
 }
 
 // ---------------------------------------------------------------- procedural textures
+// The pixels are generated on worker threads (cabinet build) while the town is built, then
+// uploaded on the GL thread by finishTextures().
+struct TexLevel {
+  int w, h;
+  std::vector<uint8_t> data;  // RGBA8, or 16-bit texels when gQ.tex16
+};
+struct TexJob {
+  std::vector<TexLevel> levels;  // the whole mip chain, made on the worker
+  bool opaque = true, mips = false, repeat = false;
+};
+static TexJob sJobs[TEX_COUNT];
+struct Img;
+static void queueTex(int slot, Img& im, bool mips, bool repeat);
 struct Img {
   int w, h;
   std::vector<uint8_t> px;
@@ -1133,6 +1147,52 @@ struct Img {
     for (int y = y0; y < y1; y++) for (int x = x0; x < x1; x++) set(x, y, r, g, b, a);
   }
 };
+
+// RGBA8 -> RGB565 (opaque) or RGBA4444, with an ordered dither to hide the lost bits
+static void to16(const uint8_t* rgba, int w, int h, bool opaque, std::vector<uint8_t>& out) {
+  static const int bayer[4][4] = {{0, 8, 2, 10}, {12, 4, 14, 6}, {3, 11, 1, 9}, {15, 7, 13, 5}};
+  out.resize((size_t)w * h * 2);
+  uint16_t* px = (uint16_t*)out.data();
+  for (int y = 0; y < h; y++)
+    for (int x = 0; x < w; x++) {
+      const uint8_t* s = rgba + ((size_t)y * w + x) * 4;
+      float d = (bayer[y & 3][x & 3] + 0.5f) / 16.f - 0.5f;
+      auto q = [&](int v, int bits) { int m = (1 << bits) - 1; int r = (int)(v / 255.f * m + d + 0.5f); return r < 0 ? 0 : r > m ? m : r; };
+      px[(size_t)y * w + x] = opaque ? (uint16_t)(q(s[0], 5) << 11 | q(s[1], 6) << 5 | q(s[2], 5))
+                                     : (uint16_t)(q(s[0], 4) << 12 | q(s[1], 4) << 8 | q(s[2], 4) << 4 | q(s[3], 4));
+    }
+}
+
+// Worker side: box-filtered mip chain, converted to the upload format.
+static void queueTex(int slot, Img& im, bool mips, bool repeat) {
+  TexJob& j = sJobs[slot];
+  j.mips = mips;
+  j.repeat = repeat;
+  j.opaque = true;
+  for (size_t i = 3; i < im.px.size() && j.opaque; i += 4) j.opaque = im.px[i] == 255;
+  const bool to16bit = gQ.tex16 && im.w * im.h > 64;
+  int w = im.w, h = im.h;
+  std::vector<uint8_t> cur = std::move(im.px);
+  for (;;) {
+    TexLevel lv{w, h, {}};
+    if (to16bit) to16(cur.data(), w, h, j.opaque, lv.data);
+    else lv.data = cur;
+    j.levels.push_back(std::move(lv));
+    if (!mips || (w == 1 && h == 1)) break;
+    int nw = std::max(1, w / 2), nh = std::max(1, h / 2);
+    std::vector<uint8_t> nx((size_t)nw * nh * 4);
+    for (int y = 0; y < nh; y++)
+      for (int x = 0; x < nw; x++) {
+        int x0 = std::min(2 * x, w - 1), x1 = std::min(2 * x + 1, w - 1), y0 = std::min(2 * y, h - 1), y1 = std::min(2 * y + 1, h - 1);
+        for (int c = 0; c < 4; c++)
+          nx[((size_t)y * nw + x) * 4 + c] = (uint8_t)((cur[((size_t)y0 * w + x0) * 4 + c] + cur[((size_t)y0 * w + x1) * 4 + c] +
+                                                        cur[((size_t)y1 * w + x0) * 4 + c] + cur[((size_t)y1 * w + x1) * 4 + c] + 2) / 4);
+      }
+    cur.swap(nx);
+    w = nw;
+    h = nh;
+  }
+}
 
 // Tileable noise: sample fbm on a torus via periodic wrapping of lattice.
 static float tileNoise(float x, float y, float period) {
@@ -1179,12 +1239,13 @@ static void windowCell(Img& im, int cx, int cy, int cw, int ch, Rng& r, bool sho
   im.rect(x0 - 6, y1 + 3, x1 + 6, y1 + 9, 0.96f, 0.97f, 1.0f, 1);
 }
 
-void buildTextures() {
-  {  // white
+static void buildTexture(int slot) {
+  switch (slot) {
+  case TEX_WHITE: {  // white
     Img im(4, 4);
-    sTex[TEX_WHITE] = makeTexture(4, 4, im.px.data(), false, true);
-  }
-  {  // snow
+    queueTex(TEX_WHITE, im, false, true);
+  } break;
+  case TEX_SNOW: {  // snow
     Img im(256, 256);
     Rng r(7);
     for (int y = 0; y < 256; y++)
@@ -1194,9 +1255,9 @@ void buildTextures() {
         float sp = r.chance(0.006f) ? 0.25f : 0.f;
         im.set(x, y, v * 0.93f + sp, v * 0.96f + sp, v + sp, 1);
       }
-    sTex[TEX_SNOW] = makeTexture(256, 256, im.px.data(), true, true);
-  }
-  {  // road: u across full road width (0..1), v along length
+    queueTex(TEX_SNOW, im, true, true);
+  } break;
+  case TEX_ROAD: {  // road: u across full road width (0..1), v along length
     Img im(512, 512);
     for (int y = 0; y < 512; y++)
       for (int x = 0; x < 512; x++) {
@@ -1224,9 +1285,9 @@ void buildTextures() {
         }
         im.set(x, y, r, g, b, 1);
       }
-    sTex[TEX_ROAD] = makeTexture(512, 512, im.px.data(), true, true);
-  }
-  {  // sidewalk: 1 tile = 2m paving with snow
+    queueTex(TEX_ROAD, im, true, true);
+  } break;
+  case TEX_SIDEWALK: {  // sidewalk: 1 tile = 2m paving with snow
     Img im(256, 256);
     for (int y = 0; y < 256; y++)
       for (int x = 0; x < 256; x++) {
@@ -1236,9 +1297,9 @@ void buildTextures() {
         float snow = saturate((n - 0.45f) * 3.f);
         im.set(x, y, lerpf(v * 0.95f, 0.92f, snow), lerpf(v, 0.94f, snow), lerpf(v * 1.1f, 1.0f, snow), 1);
       }
-    sTex[TEX_SIDEWALK] = makeTexture(256, 256, im.px.data(), true, true);
-  }
-  {  // facade: 4x4 bays (u: 1 = bay 3m, v: 1 = floor 3.2m). texture covers 4 bays x 4 floors
+    queueTex(TEX_SIDEWALK, im, true, true);
+  } break;
+  case TEX_FACADE: {  // facade: 4x4 bays (u: 1 = bay 3m, v: 1 = floor 3.2m). texture covers 4 bays x 4 floors
     Img im(512, 512);
     Rng r(99);
     for (int y = 0; y < 512; y++)
@@ -1249,9 +1310,9 @@ void buildTextures() {
       }
     for (int cy = 0; cy < 4; cy++)
       for (int cx = 0; cx < 4; cx++) windowCell(im, cx * 128, cy * 128, 128, 128, r, false);
-    sTex[TEX_FACADE] = makeTexture(512, 512, im.px.data(), true, true);
-  }
-  {  // shop: 4 bays across, 1 floor tall (512x128)
+    queueTex(TEX_FACADE, im, true, true);
+  } break;
+  case TEX_SHOP: {  // shop: 4 bays across, 1 floor tall (512x128)
     Img im(512, 128);
     Rng r(5);
     for (int y = 0; y < 128; y++)
@@ -1263,9 +1324,9 @@ void buildTextures() {
     // sign band
     for (int x = 0; x < 512; x++)
       for (int y = 0; y < 20; y++) im.set(x, y, 0.25f, 0.12f, 0.10f, 1);
-    sTex[TEX_SHOP] = makeTexture(512, 128, im.px.data(), true, true);
-  }
-  {  // house siding with one window per 3m bay (u: 1 = 3m, v: 1 = 3m floor)
+    queueTex(TEX_SHOP, im, true, true);
+  } break;
+  case TEX_HOUSE: {  // house siding with one window per 3m bay (u: 1 = 3m, v: 1 = 3m floor)
     Img im(256, 256);
     Rng r(3);
     for (int y = 0; y < 256; y++)
@@ -1275,9 +1336,9 @@ void buildTextures() {
       }
     for (int cx = 0; cx < 2; cx++)
       for (int cy = 0; cy < 2; cy++) windowCell(im, cx * 128, cy * 128, 128, 128, r, false);
-    sTex[TEX_HOUSE] = makeTexture(256, 256, im.px.data(), true, true);
-  }
-  {  // brick: 1 = 1m
+    queueTex(TEX_HOUSE, im, true, true);
+  } break;
+  case TEX_BRICK: {  // brick: 1 = 1m
     Img im(128, 128);
     for (int y = 0; y < 128; y++)
       for (int x = 0; x < 128; x++) {
@@ -1287,9 +1348,9 @@ void buildTextures() {
         float n = 0.85f + 0.15f * valueNoise((float)(xx / 32) * 3.1f, (float)row * 1.7f);
         im.set(x, y, mortar ? 0.8f : n, mortar ? 0.78f : n * 0.95f, mortar ? 0.75f : n * 0.92f, 1);
       }
-    sTex[TEX_BRICK] = makeTexture(128, 128, im.px.data(), true, true);
-  }
-  {  // snowy roof (shingle lines faintly visible)
+    queueTex(TEX_BRICK, im, true, true);
+  } break;
+  case TEX_ROOF: {  // snowy roof (shingle lines faintly visible)
     Img im(256, 256);
     for (int y = 0; y < 256; y++)
       for (int x = 0; x < 256; x++) {
@@ -1298,9 +1359,9 @@ void buildTextures() {
         float v = (0.86f + 0.14f * n) * sh;
         im.set(x, y, v * 0.94f, v * 0.97f, v, 1);
       }
-    sTex[TEX_ROOF] = makeTexture(256, 256, im.px.data(), true, true);
-  }
-  {  // river: ice-edge noise, crack network, flow streaks, snow patches (all tiling)
+    queueTex(TEX_ROOF, im, true, true);
+  } break;
+  case TEX_RIVER: {  // river: ice-edge noise, crack network, flow streaks, snow patches (all tiling)
     const int N = 256, C = 8;  // C x C jittered crack cells
     Img im(N, N);
     Rng r(31);
@@ -1327,8 +1388,62 @@ void buildTextures() {
         float snow = tileNoise(x / 20.f, y / 20.f, N / 20.f);
         im.set(x, y, edge, crack, streak, snow);
       }
-    sTex[TEX_RIVER] = makeTexture(N, N, im.px.data(), true, true);
+    queueTex(TEX_RIVER, im, true, true);
+  } break;
   }
+}
+
+#ifdef XT_LIBRETRO
+static std::vector<std::thread> sTexThreads;
+#endif
+
+void startTextures() {
+  // slowest first so the workers finish together
+  static const int order[] = {TEX_RIVER, TEX_ROAD, TEX_FACADE, TEX_SNOW, TEX_ROOF, TEX_SIDEWALK, TEX_HOUSE, TEX_SHOP, TEX_BRICK, TEX_WHITE};
+  static_assert(sizeof order / sizeof order[0] == TEX_COUNT, "every texture in the build order");
+#ifdef XT_LIBRETRO
+  static std::atomic<int> next{0};
+  next = 0;
+  for (int t = 0; t < 3; t++)
+    sTexThreads.emplace_back([] {
+      for (int i; (i = next++) < TEX_COUNT;) buildTexture(order[i]);
+    });
+#else
+  for (int slot : order) buildTexture(slot);
+#endif
+}
+
+void finishTextures() {
+  double t0 = clkSec();
+#ifdef XT_LIBRETRO
+  for (auto& th : sTexThreads) th.join();
+  sTexThreads.clear();
+#endif
+  double t1 = clkSec();
+  for (int t = 0; t < TEX_COUNT; t++) {
+    TexJob& j = sJobs[t];
+    GLuint id;
+    glGenTextures(1, &id);
+    glBindTexture(GL_TEXTURE_2D, id);
+    bool is16 = !j.levels.empty() && j.levels[0].data.size() == (size_t)j.levels[0].w * j.levels[0].h * 2;
+    glPixelStorei(GL_UNPACK_ALIGNMENT, is16 ? 2 : 4);
+    for (size_t l = 0; l < j.levels.size(); l++) {
+      const TexLevel& lv = j.levels[l];
+      if (!is16) glTexImage2D(GL_TEXTURE_2D, (GLint)l, GL_RGBA, lv.w, lv.h, 0, GL_RGBA, GL_UNSIGNED_BYTE, lv.data.data());
+      else if (j.opaque) glTexImage2D(GL_TEXTURE_2D, (GLint)l, GL_RGB, lv.w, lv.h, 0, GL_RGB, GL_UNSIGNED_SHORT_5_6_5, lv.data.data());
+      else glTexImage2D(GL_TEXTURE_2D, (GLint)l, GL_RGBA, lv.w, lv.h, 0, GL_RGBA, GL_UNSIGNED_SHORT_4_4_4_4, lv.data.data());
+    }
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, j.mips ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, j.repeat ? GL_REPEAT : GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, j.repeat ? GL_REPEAT : GL_CLAMP_TO_EDGE);
+    sTex[t] = id;
+    j.levels.clear();
+    j.levels.shrink_to_fit();
+  }
+  applyQuality();
+  printf("[boot] textures: waited %.2f s, uploaded in %.2f s\n", t1 - t0, clkSec() - t1);
 }
 
 }  // namespace gfx

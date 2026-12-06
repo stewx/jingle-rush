@@ -76,9 +76,15 @@ static void publishLog(const char* why) {
 }
 
 static const char* gStage = "start";
+static double bootSec() {  // seconds since the core was loaded (for boot timing in the log)
+  static timespec t0 = [] { timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t; }();
+  timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return (t.tv_sec - t0.tv_sec) + (t.tv_nsec - t0.tv_nsec) / 1e9;
+}
 static void stage(const char* s) {
   gStage = s;
-  printf("[stage] %s\n", s);
+  printf("[stage] %s (%.1f s)\n", s, bootSec());
   fflush(stdout);
   fsync(fileno(stdout));
 }
@@ -118,6 +124,15 @@ static void onCrash(int sig) {
 }
 
 // the USB stick = the mount that holds our .UCE file
+static std::string findStick();
+static bool profileWanted() {  // dev switch: a file xmas-taxi-profile.txt on the stick
+  static const bool want = [] {
+    std::string st = findStick();
+    struct stat sb;
+    return !st.empty() && stat((st + "/xmas-taxi-profile.txt").c_str(), &sb) == 0;
+  }();
+  return want;
+}
 static std::string findStick() {
   FILE* m = fopen("/proc/mounts", "r");
   if (!m) return "";
@@ -617,7 +632,11 @@ static void profilePasses() {
   fflush(stdout);
 }
 
+static bool profileWanted();
 static void runBenchmark() {
+  // the full sweep (and the pass profile) only with xmas-taxi-profile.txt on the stick:
+  // normally stop at the first, sharpest setting that fits the budget
+  const bool sweep = profileWanted();
   gBenchTouch = true;  // zero-copy path: include the frontend-style read in the timing
   // sharpest first. 4x AA at a resolution usually looks better than the next size up without it
   static const BenchCfg cfgs[] = {
@@ -634,7 +653,7 @@ static void runBenchmark() {
     {"512x288 no glows",          512, 288, true, false, 16, 140, 400},
     {"400x225 no glows, near",    400, 225, true, false, 12, 120, 300},
   };
-  const int N = sizeof cfgs / sizeof cfgs[0];
+  int N = sizeof cfgs / sizeof cfgs[0];
   const double budgetMs = 31.0;  // ~30 fps
   Input idle;
   double wall[32];
@@ -670,6 +689,7 @@ static void runBenchmark() {
     printf("[bench] %-27s %6.1f ms %6.1f fps | split (no overlap): %5.1f %5.1f %5.1f | %d %dk\n", cfgs[i].name, wall[i], 1000.0 / wall[i],
            cpu / split, gpu / split, rd / split, gStats.draws, gStats.tris / 1000);
     fflush(stdout);
+    if (!sweep && wall[i] <= budgetMs) { N = i + 1; break; }
   }
   int pick = -1;
   for (int i = 0; i < N && pick < 0; i++) if (wall[i] <= budgetMs) pick = i;
@@ -680,8 +700,8 @@ static void runBenchmark() {
     if (gFence[i]) { eglFenceWait(gFence[i]); gFence[i] = nullptr; }
   }
   gBenchTouch = false;
-  printf("[bench] chose '%s' (%.1f ms)\n", cfgs[pick].name, wall[pick]);
-  profilePasses();
+  printf("[bench] chose '%s' (%.1f ms) at %.1f s\n", cfgs[pick].name, wall[pick], bootSec());
+  if (sweep) profilePasses();
   publishLog("benchmark");
 }
 
@@ -949,11 +969,7 @@ RETRO_API void retro_run(void) {
     // the startup profile only sees the title screen
     static bool profiledPlay = false;
     // (it stalls the game ~1.5 s, so only on request: a file xmas-taxi-profile.txt on the stick)
-    static const bool wantPlayProfile = [] {
-      std::string st = findStick();
-      struct stat sb;
-      return !st.empty() && stat((st + "/xmas-taxi-profile.txt").c_str(), &sb) == 0;
-    }();
+    static const bool wantPlayProfile = profileWanted();
     if (wantPlayProfile && !profiledPlay && gamePlaySeconds() > 6.f) {
       profiledPlay = true;
       printf("[prof] --- in play ---\n");

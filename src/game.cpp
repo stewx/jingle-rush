@@ -3,6 +3,7 @@
 #include "world.h"
 #include "ui.h"
 #include "audio.h"
+#include <chrono>
 #include <cstdio>
 #include <string>
 
@@ -1851,9 +1852,14 @@ void drawDebug(int sw, int sh) {
 
 // ================================================================== public
 void gameInit() {
+  auto clk = [] { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); };
+  double t0 = clk();
   gfx::init();
   ui::init();
+  printf("[boot] gfx+ui init            %5.2f s\n", clk() - t0);
   world.generate(1225);
+  gfx::finishTextures();
+  double t1 = clk();
   models::sleigh(mSleigh);
   for (int i = 0; i < kCarVariantN; i++) {
     const CarVariant& v = kCarVariants[i];
@@ -1942,6 +1948,7 @@ void gameInit() {
   sl.yaw = world.startYaw;
   G.best = platformLoadBest();
   audio::setMusic(0.45f, 0.92f);
+  printf("[boot] models, lightmap, rest  %5.2f s\n", clk() - t1);
 }
 
 float gamePlaySeconds() { return G.phase == PH_PLAY ? G.phaseT : -1.f; }
