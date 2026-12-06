@@ -1863,7 +1863,7 @@ void gameFrame(float frameDt, const Input& in0, int sw, int sh) {
   // ---- phase logic
   if (G.phase == PH_TITLE) {
     G.titleT += dt;
-    if (in.start || in.confirm) { audio::play(SFX_START); startGame(); }
+    if ((in.start || in.confirm) && G.titleT > 1.0f) { audio::play(SFX_START); startGame(); }  // ignore presses carried over from launching
   } else if (G.phase == PH_OVER) {
     G.phaseT += dt;
     if ((in.start || in.confirm) && G.phaseT > 2.5f) { audio::play(SFX_SELECT); G.phase = PH_TITLE; G.titleT = 0; audio::setMusic(0.45f, 0.92f); }

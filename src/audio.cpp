@@ -82,8 +82,18 @@ static float mtof(float m) { return 440.f * std::pow(2.f, (m - 69.f) / 12.f); }
 
 static float noise1(uint32_t& s) { s ^= s << 13; s ^= s >> 17; s ^= s << 5; return (s & 0xffff) / 32768.f - 1.f; }
 
+#ifdef XT_AUDIO_PROBE
+int gProbeSteals = 0, gProbeActiveMax = 0;
+float gProbePreClipMax = 0;
+long gProbeOver1 = 0;
+#define PROBE(x) x
+#else
+#define PROBE(x)
+#endif
+
 static Voice* alloc() {
   for (auto& v : sVoices) if (!v.on) return &v;
+  PROBE(gProbeSteals++;)
   // steal the oldest
   Voice* best = &sVoices[0];
   for (auto& v : sVoices) if (v.t / v.dur > best->t / best->dur) best = &v;
@@ -206,6 +216,8 @@ static void callback(void*, Uint8* stream, int len) {
     sBoostLp += (nz - sBoostLp) * 0.12f;
     s += sBoostLp * sBoost * 0.2f;
     s *= sMaster;
+    PROBE({ float a = std::fabs(s); if (a > gProbePreClipMax) gProbePreClipMax = a; if (a > 1.f) gProbeOver1++;
+            int act = 0; for (auto& v : sVoices) act += v.on; if (act > gProbeActiveMax) gProbeActiveMax = act; })
     s = s / (1.f + std::fabs(s));  // soft clip
     out[i * 2] = out[i * 2 + 1] = s;
   }

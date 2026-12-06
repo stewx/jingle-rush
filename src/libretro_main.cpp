@@ -43,7 +43,8 @@ static std::vector<uint32_t> gPixels;
 static bool g565 = false;  // frames go out as RGB565
 static std::string gLogPath, gSaveDir = ".";
 static int gFrames = 0;
-static bool gPrevStart = false, gPrevPause = false, gPrevA = false;
+// start "held": the button that launched the game from the cabinet menu must be released first
+static bool gPrevStart = true, gPrevPause = false, gPrevA = true;
 
 // ---------------------------------------------------------------------------- logging
 static void publishLog(const char* why) {
@@ -236,8 +237,10 @@ RETRO_API void retro_get_system_av_info(retro_system_av_info* info) {
   info->timing.sample_rate = audio::kSampleRate;
 }
 
+static void registerAudioCallback();
 RETRO_API bool retro_load_game(const retro_game_info* game) {
   printf("[app] retro_load_game('%s')\n", game && game->path ? game->path : "(none)");
+  registerAudioCallback();
   stage("set pixel format");
   // 16-bit frames halve the readback (the Mali's native read format) and need no conversion
   retro_pixel_format fmt = RETRO_PIXEL_FORMAT_RGB565;
@@ -796,21 +799,52 @@ static bool gAudioThreadOn = false;
 static std::atomic<bool> gAudioQuit{false};
 static std::atomic<double> gLastRunMs{0};
 static std::atomic<int> gAudioCbMaxUs{0}, gAudioGaps{0};
+static std::atomic<long> gAudioOffered{0}, gAudioAccepted{0}, gAudioCbCalls{0};
+static std::atomic<bool> gAudioBackpressure{false};  // frontend accepted less than offered at least once
+static std::atomic<bool> gAudioCbMode{false};        // frontend pulls via RETRO_ENVIRONMENT_SET_AUDIO_CALLBACK
 
-static void audioOut(int n, bool live) {  // mix n frames and hand them to the frontend
+// Mixed but not yet accepted by the frontend: offered again before mixing more, so a frontend that
+// takes only what fits in its buffer paces us at the sound chip's own rate (no clock drift).
+static int16_t gPend[1024 * 2];
+static int gPendOff = 0, gPendN = 0;
+
+static void mixInto(int n, bool live) {
   static float fbuf[1024 * 2];
-  static int16_t sbuf[1024 * 2];
   if (live) audio::render(fbuf, n);
   else memset(fbuf, 0, sizeof(float) * 2 * n);
   for (int i = 0; i < n * 2; i++) {
     float v = fbuf[i] * 32767.f;
-    sbuf[i] = (int16_t)(v > 32767.f ? 32767.f : v < -32768.f ? -32768.f : v);
+    gPend[i] = (int16_t)(v > 32767.f ? 32767.f : v < -32768.f ? -32768.f : v);
   }
-  if (audioBatchCb) audioBatchCb(sbuf, n);
+  gPendOff = 0; gPendN = n;
 }
 
+// Offer what is pending; returns frames the frontend took.
+static int offerPending() {
+  if (!audioBatchCb || gPendN <= 0) return 0;
+  size_t took = audioBatchCb(gPend + gPendOff * 2, (size_t)gPendN);
+  if (took > (size_t)gPendN) took = gPendN;
+  gAudioOffered += gPendN; gAudioAccepted += (long)took;
+  if ((int)took < gPendN) gAudioBackpressure = true;
+  gPendOff += (int)took; gPendN -= (int)took;
+  return (int)took;
+}
+
+static void audioOut(int n, bool live) {  // game-thread fallback: mix n frames and hand them over
+  mixInto(n, live);
+  offerPending();
+  gPendN = 0;
+}
+
+static void RETRO_CALLCONV frontendWantsAudio() {  // SET_AUDIO_CALLBACK mode (frontend's thread)
+  gAudioCbCalls++;
+  if (gPendN <= 0) mixInto(512, gReady && nowMs() - gLastRunMs.load() < 250);
+  offerPending();
+}
+static void RETRO_CALLCONV frontendAudioState(bool) {}
+
 static void* audioThreadMain(void*) {
-  const double rate = audio::kSampleRate, lead = 0.028 * rate;  // keep ~28 ms queued
+  const double rate = audio::kSampleRate;
   double start = -1, produced = 0, lastOut = 0;
   while (!gAudioQuit.load()) {
     double now = nowMs();
@@ -819,23 +853,42 @@ static void* audioThreadMain(void*) {
       usleep(5000);
       continue;
     }
-    if (start < 0) { start = now; produced = 0; lastOut = now; }
+    if (start < 0) { start = now; produced = 0; lastOut = now; gPendN = 0; }
+    // With backpressure the frontend's full buffer limits us, so aim well past it; without, keep
+    // ~28 ms queued by the clock.
+    double lead = (gAudioBackpressure.load() ? 0.12 : 0.028) * rate;
+    if (gPendN > 0) {  // frontend was full: retry shortly
+      if (offerPending() == 0) usleep(2000);
+      else lastOut = nowMs();
+      continue;
+    }
     double want = (now - start) / 1000.0 * rate + lead - produced;
+    if (want > 0.5 * rate) { start = now; produced = 0; want = lead; }  // far behind (stall): resync
     if (want < 256) { usleep(2000); continue; }
     int n = want > 1024 ? 1024 : (int)want;
     if (now - lastOut > 40) gAudioGaps++;
+    mixInto(n, gReady);
+    produced += n;
     double t0 = nowMs();
-    audioOut(n, gReady);
+    offerPending();
     lastOut = nowMs();
     int us = (int)((lastOut - t0) * 1000);
     if (us > gAudioCbMaxUs.load()) gAudioCbMaxUs = us;
-    produced += n;
-    if (produced > 1e9) { start = now; produced = lead; }  // (never in practice)
   }
   return nullptr;
 }
 
+static void registerAudioCallback() {
+  std::string st = findStick();
+  struct stat sb;
+  if (!st.empty() && stat((st + "/xmas-taxi-audio-nopull.txt").c_str(), &sb) == 0) return;
+  static retro_audio_callback acb = {frontendWantsAudio, frontendAudioState};
+  gAudioCbMode = envCb && envCb(RETRO_ENVIRONMENT_SET_AUDIO_CALLBACK, &acb);
+  printf("[audio] frontend audio callback: %s\n", gAudioCbMode ? "accepted" : "not supported");
+}
+
 static void startAudioThread() {
+  if (gAudioCbMode) return;
   std::string st = findStick();
   struct stat sb;
   if (!st.empty() && stat((st + "/xmas-taxi-audio-mainthread.txt").c_str(), &sb) == 0) {
@@ -857,7 +910,16 @@ static void stopAudioThread() {
 RETRO_API void retro_run(void) {
   gLastRunMs = nowMs();
   static bool audioStarted = false;
-  if (!audioStarted) { audioStarted = true; startAudioThread(); }
+  static double firstRun = 0;
+  if (!firstRun) firstRun = nowMs();
+  if (gAudioCbMode && gAudioCbCalls.load() == 0 && nowMs() - firstRun > 1500) {
+    gAudioCbMode = false;  // the frontend said yes to the audio callback but never calls it
+    printf("[audio] frontend never pulled audio: using our own thread\n");
+  }
+  if (!audioStarted && (!gAudioCbMode || gAudioCbCalls.load() > 0 || nowMs() - firstRun > 1500)) {
+    audioStarted = true;
+    startAudioThread();
+  }
   Input in = readInput();
   // real elapsed time drives the game, so it plays at the right speed at any frame rate
   static double last = 0;
@@ -904,8 +966,11 @@ RETRO_API void retro_run(void) {
     if (++tN == 120) {
       printf("[perf] %.1f fps | game+submit %.1f ms, gpu wait+readback %.1f ms | %dx%d %s glows=%d dd=%.0f pipelined=%d dma=%d\n", 1000.0 * tN / tWall,
              tGame / tN, tRead / tN, gRW, gRH, gfx::gQ.cheapShaders ? "cheap" : "full", (int)gfx::gQ.glows, gfx::gQ.drawDist, (int)gUseFbo, (int)gDmaOn);
-      if (gAudioThreadOn) printf("[audio] thread: longest frontend call %.1f ms, gaps >40 ms %d\n", gAudioCbMaxUs.load() / 1000.0, gAudioGaps.load());
-      gAudioCbMaxUs = 0; gAudioGaps = 0;
+      printf("[audio] %s: offered %ld accepted %ld (%.1f s of sound in %.1f s)%s, longest call %.1f ms, gaps >40 ms %d, pulls %ld\n",
+             gAudioCbMode ? "frontend pulls" : gAudioThreadOn ? "thread" : "game thread", gAudioOffered.load(), gAudioAccepted.load(),
+             gAudioAccepted.load() / (double)audio::kSampleRate, tWall / 1000.0, gAudioBackpressure ? ", backpressure" : "",
+             gAudioCbMaxUs.load() / 1000.0, gAudioGaps.load(), gAudioCbCalls.load());
+      gAudioCbMaxUs = 0; gAudioGaps = 0; gAudioOffered = 0; gAudioAccepted = 0; gAudioCbCalls = 0;
       tN = 0; tGame = tRead = tWall = 0;
     }
   } else {
@@ -914,7 +979,7 @@ RETRO_API void retro_run(void) {
   }
 
   // audio (fallback when the audio thread is off): as many samples as real time has passed
-  if (!gAudioThreadOn) {
+  if (!gAudioThreadOn && !gAudioCbMode) {
     static double owed = 0;
     owed += elapsed * audio::kSampleRate;
     while (owed >= 1) {
