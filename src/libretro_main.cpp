@@ -240,7 +240,7 @@ RETRO_API void retro_get_system_av_info(retro_system_av_info* info) {
 static void registerAudioCallback();
 RETRO_API bool retro_load_game(const retro_game_info* game) {
   printf("[app] retro_load_game('%s')\n", game && game->path ? game->path : "(none)");
-  registerAudioCallback();
+  // (not registerAudioCallback(): retroplayer accepts SET_AUDIO_CALLBACK but never calls it)
   stage("set pixel format");
   // 16-bit frames halve the readback (the Mali's native read format) and need no conversion
   retro_pixel_format fmt = RETRO_PIXEL_FORMAT_RGB565;
@@ -822,12 +822,14 @@ static void mixInto(int n, bool live) {
 // Offer what is pending; returns frames the frontend took.
 static int offerPending() {
   if (!audioBatchCb || gPendN <= 0) return 0;
+  // Each sample is offered exactly once. retroplayer returns 0 from the batch callback yet keeps
+  // the samples, so its return value can't be used for backpressure (re-offering what it
+  // "refused" flooded it with ~500k frames/s until the cabinet ran out of memory).
   size_t took = audioBatchCb(gPend + gPendOff * 2, (size_t)gPendN);
-  if (took > (size_t)gPendN) took = gPendN;
-  gAudioOffered += gPendN; gAudioAccepted += (long)took;
-  if ((int)took < gPendN) gAudioBackpressure = true;
-  gPendOff += (int)took; gPendN -= (int)took;
-  return (int)took;
+  gAudioOffered += gPendN; gAudioAccepted += (long)std::min(took, (size_t)gPendN);
+  int n = gPendN;
+  gPendOff += n; gPendN = 0;
+  return n;
 }
 
 static void audioOut(int n, bool live) {  // game-thread fallback: mix n frames and hand them over
@@ -856,7 +858,7 @@ static void* audioThreadMain(void*) {
     if (start < 0) { start = now; produced = 0; lastOut = now; gPendN = 0; }
     // With backpressure the frontend's full buffer limits us, so aim well past it; without, keep
     // ~28 ms queued by the clock.
-    double lead = (gAudioBackpressure.load() ? 0.12 : 0.028) * rate;
+    const double lead = 0.06 * rate;  // ~60 ms queued ahead (28 ms still crackled now and then)
     if (gPendN > 0) {  // frontend was full: retry shortly
       if (offerPending() == 0) usleep(2000);
       else lastOut = nowMs();

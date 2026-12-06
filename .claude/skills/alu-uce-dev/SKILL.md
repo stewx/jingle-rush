@@ -185,6 +185,21 @@ opt-in: put `xmas-taxi-profile.txt` on the stick (it stalls the game ~1.5 s).
 Anything that subdivides geometry (e.g. bending the town onto hills) costs triangles: keep edges
 long (~14 m in town, ~26 m outside) and re-check the `[prof]` lines.
 
+## 5b. Audio (retroplayer quirks, verified)
+
+- retroplayer opens ALSA at 44.1 kHz with a **~43 ms buffer** (1881 frames). Feeding it once per
+  video frame at 35-45 fps (24-41 ms frames, stalls to 66 ms) runs it dry: audible crackle.
+- Feed it from **your own pthread** (another core) every few ms, paced by the clock with a lead
+  (`audioThreadMain` in libretro_main.cpp). Calling `audio_batch_cb` from that thread works.
+  Guard the mixer with a mutex (the game thread triggers sounds).
+- **`audio_batch_cb` returns 0 but keeps the samples.** Never treat the return value as
+  backpressure: re-offering "refused" samples flooded it (~500k frames/s) until the cabinet ran
+  out of memory and the game died with no crash log.
+- **`RETRO_ENVIRONMENT_SET_AUDIO_CALLBACK` returns true but the callback is never called.** Don't
+  register it.
+- Clock pacing can drift against the DAC; some crackle may remain (unresolved). A probe that renders
+  the mixer offline to a WAV (`tools/audio_probe.cpp`) proved the mixer itself clean.
+
 ## 6. Input (verified on HA8802 via retropad `RETRO_DEVICE_JOYPAD`, port 0)
 
 | Panel | retropad id | mask bit |
