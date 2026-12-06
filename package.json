@@ -1,0 +1,13 @@
+{
+  "name": "jingle-rush",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node tools/dev.mjs",
+    "dev:debug": "node tools/dev.mjs --debug",
+    "font": "python tools/bake_font.py content/fonts/Bangers-Regular.ttf src/gen/font_atlas.h",
+    "alu:image": "docker build -t xmas-taxi-alu tools/alu",
+    "alu": "sh tools/alu/build.sh",
+    "alu:lan": "node tools/alu/lan_server.cjs"
+  }
+}

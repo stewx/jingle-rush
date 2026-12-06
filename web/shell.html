@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Jingle Rush</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #070b22; overflow: hidden; }
+  #canvas { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block; outline: none; }
+  #loading { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
+    color: #ffd84a; font: bold 28px system-ui, sans-serif; letter-spacing: 2px; }
+</style>
+</head>
+<body>
+<div id="loading">LOADING THE SLEIGH...</div>
+<canvas id="canvas" tabindex="0" oncontextmenu="event.preventDefault()"></canvas>
+<script>
+  function onGameReady() { document.getElementById('loading').style.display = 'none'; document.getElementById('canvas').focus(); }
+  // stop arrow keys / space from scrolling the page
+  window.addEventListener('keydown', e => { if ([32, 37, 38, 39, 40].includes(e.keyCode)) e.preventDefault(); }, { passive: false });
+  var Module = {
+    canvas: document.getElementById('canvas'),
+    print: t => console.log(t),
+    printErr: t => console.warn(t),
+  };
+  // dev live-reload (only when served by tools/dev.mjs)
+  if (location.hostname === 'localhost' || location.hostname === '127.0.0.1') {
+    try {
+      const es = new EventSource('/__reload');
+      es.onmessage = () => location.reload();
+    } catch (e) {}
+  }
+</script>
+{{{ SCRIPT }}}
+</body>
+</html>

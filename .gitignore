@@ -1,0 +1,5 @@
+build/
+node_modules/
+best.txt
+.claude/settings.local.json
+*.log
