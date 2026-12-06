@@ -1081,10 +1081,12 @@ void fxQuadFlat(std::vector<FxVtx>& out, V3 c, float hx, float hz, float yaw, C4
     f.u = u; f.v = v; f.r = col.r; f.g = col.g; f.b = col.b; f.a = col.a;
     return f;
   };
+  FxVtx g[9 * 9];  // (n+1)^2 shared corners, n <= 8
+  for (int j = 0; j <= n; j++)
+    for (int i = 0; i <= n; i++) g[j * (n + 1) + i] = P(-1.f + 2.f * i / n, -1.f + 2.f * j / n);
   for (int j = 0; j < n; j++)
     for (int i = 0; i < n; i++) {
-      float u0 = -1.f + 2.f * i / n, u1 = -1.f + 2.f * (i + 1) / n, v0 = -1.f + 2.f * j / n, v1 = -1.f + 2.f * (j + 1) / n;
-      FxVtx a = P(u0, v0), b = P(u1, v0), cc = P(u1, v1), d = P(u0, v1);
+      const FxVtx &a = g[j * (n + 1) + i], &b = g[j * (n + 1) + i + 1], &cc = g[(j + 1) * (n + 1) + i + 1], &d = g[(j + 1) * (n + 1) + i];
       out.push_back(a); out.push_back(b); out.push_back(cc);
       out.push_back(a); out.push_back(cc); out.push_back(d);
     }

@@ -1,5 +1,6 @@
 // Platform layer: SDL2 window/GL ES 2 context, input, main loop.
 // Same code runs in the browser (Emscripten/WebGL) and natively (Legends Ultimate, GLES2).
+#include <cstdlib>
 #include <SDL2/SDL.h>
 #include <cstdio>
 #include <cstring>
@@ -330,6 +331,7 @@ int main(int, char**) {
   gLast = SDL_GetPerformanceCounter();
 #ifdef __EMSCRIPTEN__
   if (EM_ASM_INT({ return location.search.indexOf('autopilot') >= 0 ? 1 : 0; })) gameSetAutopilot(true);
+  if (EM_ASM_INT({ return location.search.indexOf('carcam') >= 0 ? 1 : 0; })) setenv("XT_DEBUG_CAM", "car", 1);
   // ?cheap: the cabinet's shader set (per-vertex lighting, simple water), to preview it on a PC
   if (EM_ASM_INT({ return location.search.indexOf('cheap') >= 0 ? 1 : 0; })) { gfx::gQ.cheapShaders = true; gfx::applyQuality(); }
   EM_ASM({ if (typeof onGameReady === 'function') onGameReady(); });

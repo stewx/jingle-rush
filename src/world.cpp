@@ -2012,6 +2012,8 @@ void World::setPropAlive(int i, bool alive) {
 void World::buildGrid() {
   for (auto& row : gridBoxes) for (auto& c : row) c.clear();
   for (auto& row : gridCircles) for (auto& c : row) c.clear();
+  for (auto& row : gridRaised) for (auto& c : row) c.clear();
+  for (auto& row : gridRamps) for (auto& c : row) c.clear();
   auto cellRange = [&](float a, float b, int& i0, int& i1) {
     i0 = std::max(0, (int)std::floor((a - gridOrigin) / gridCell));
     i1 = std::min(kGrid - 1, (int)std::floor((b - gridOrigin) / gridCell));
@@ -2028,6 +2030,23 @@ void World::buildGrid() {
     cellRange(circles[k].z - circles[k].r, circles[k].z + circles[k].r, j0, j1);
     for (int j = j0; j <= j1; j++) for (int i = i0; i <= i1; i++) gridCircles[i][j].push_back(k);
   }
+  for (int k = 0; k < (int)raised.size(); k++) {  // in index order: the first match wins
+    int i0, i1, j0, j1;
+    cellRange(raised[k].x0, raised[k].x1, i0, i1);
+    cellRange(raised[k].z0, raised[k].z1, j0, j1);
+    for (int j = j0; j <= j1; j++) for (int i = i0; i <= i1; i++) gridRaised[i][j].push_back(k);
+  }
+  for (int k = 0; k < (int)ramps.size(); k++) {
+    Ramp& rp = ramps[k];
+    rp.cs = std::cos(rp.yaw);
+    rp.sn = std::sin(rp.yaw);
+    float rad = 0.5f * std::sqrt(rp.w * rp.w + rp.len * rp.len) + 0.1f;
+    int i0, i1, j0, j1;
+    cellRange(rp.c.x - rad, rp.c.x + rad, i0, i1);
+    cellRange(rp.c.z - rad, rp.c.z + rad, j0, j1);
+    for (int j = j0; j <= j1; j++) for (int i = i0; i <= i1; i++) gridRamps[i][j].push_back(k);
+  }
+  groundGridReady = true;
 }
 
 static float smooth01(float e0, float e1, float x) {
@@ -2068,19 +2087,30 @@ float World::groundHeight(float x, float z) const {
 
 float World::flatGround(float x, float z) const {
   float h = 0;
-  for (const Box2& r : raised)
-    if (x >= r.x0 && x <= r.x1 && z >= r.z0 && z <= r.z1) { h = r.h; break; }
-  for (const Bridge& b : bridges)
-    if (x > b.x0 && x < b.x1 && std::fabs(z - b.z) <= b.halfW) h = std::max(h, b.h * bridgeProfile(2.f * (x - b.x0) / (b.x1 - b.x0) - 1.f));
-  for (const Ramp& rp : ramps) {
+  auto rampAt = [&](const Ramp& rp) {
     float dx = x - rp.c.x, dz = z - rp.c.z;
-    float c = std::cos(rp.yaw), s = std::sin(rp.yaw);
+    float c = groundGridReady ? rp.cs : std::cos(rp.yaw), s = groundGridReady ? rp.sn : std::sin(rp.yaw);
     float lx = dx * c - dz * s, lz = dx * s + dz * c;  // world -> local (inverse of rotY)
     if (std::fabs(lx) <= rp.w / 2 && std::fabs(lz) <= rp.len / 2) {
       float t = (lz + rp.len / 2) / rp.len;
       h = std::max(h, rp.c.y + rp.h * t);
     }
+  };
+  int gi = (int)std::floor((x - gridOrigin) / gridCell), gj = (int)std::floor((z - gridOrigin) / gridCell);
+  const bool useGrid = groundGridReady && gi >= 0 && gj >= 0 && gi < kGrid && gj < kGrid;
+  if (useGrid) {
+    for (int k : gridRaised[gi][gj]) {
+      const Box2& r = raised[k];
+      if (x >= r.x0 && x <= r.x1 && z >= r.z0 && z <= r.z1) { h = r.h; break; }
+    }
+  } else {
+    for (const Box2& r : raised)
+      if (x >= r.x0 && x <= r.x1 && z >= r.z0 && z <= r.z1) { h = r.h; break; }
   }
+  for (const Bridge& b : bridges)
+    if (x > b.x0 && x < b.x1 && std::fabs(z - b.z) <= b.halfW) h = std::max(h, b.h * bridgeProfile(2.f * (x - b.x0) / (b.x1 - b.x0) - 1.f));
+  if (useGrid) for (int k : gridRamps[gi][gj]) rampAt(ramps[k]);
+  else for (const Ramp& rp : ramps) rampAt(rp);
   return h;
 }
 

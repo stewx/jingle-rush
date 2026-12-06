@@ -5,6 +5,8 @@
 #include "audio.h"
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <string>
 
 using namespace city;
@@ -1246,8 +1248,8 @@ void updateCamera(float dt) {
     cam.eye += V3(rng.range(-s, s), rng.range(-s, s), rng.range(-s, s));
     G.shake = std::max(0.f, G.shake - dt * 2.2f);
   }
-#ifndef __EMSCRIPTEN__
-  // model-inspection views for off-device test renders: XT_DEBUG_CAM=front|side|chase
+  // model-inspection views for test renders: XT_DEBUG_CAM=front|side|chase|aerial|road|car
+  // (web: ?carcam orbits the nearest traffic car)
   static const char* dbg = getenv("XT_DEBUG_CAM");
   if (dbg && G.phase != PH_TITLE) {
     V3 f = fwdOf(sl.yaw), r = rightOf(sl.yaw);
@@ -1259,8 +1261,22 @@ void updateCamera(float dt) {
     cam.fov = 0.9f;
     if (!strcmp(dbg, "aerial")) { cam.eye = sl.pos - f * 70.f + V3(0, 32.f, 0); cam.at = sl.pos + f * 60.f; cam.fov = 1.1f; }
     if (!strcmp(dbg, "road")) { cam.eye = sl.pos - f * 6.f + V3(0, 2.2f, 0); cam.at = sl.pos + f * 80.f + V3(0, 2.f, 0); cam.fov = 1.0f; }
+    if (!strcmp(dbg, "car") && !cars.empty()) {
+      static int pick = -1;
+      static float pickT = 0;
+      pickT -= dt;
+      if (pick < 0 || pickT <= 0) {  // a new car every few seconds: the nearest one
+        float bd = 1e9f;
+        for (int i = 0; i < (int)cars.size(); i++) { float d = lenXZ(cars[i].pos - sl.pos); if (d < bd && i != pick) { bd = d; pick = i; } }
+        pickT = 4.f;
+      }
+      const Car& c = cars[pick];
+      float a = G.time * 0.6f;
+      cam.eye = c.pos + V3(std::cos(a) * 6.5f, 2.4f, std::sin(a) * 6.5f);
+      cam.at = c.pos + V3(0, 0.8f, 0);
+      cam.fov = 0.8f;
+    }
   }
-#endif
 }
 
 // ------------------------------------------------------------------ rendering
@@ -1406,6 +1422,7 @@ void drawWorld3D(int sw, int sh) {
   for (const Car& c : cars) {
     if (lenXZ(c.pos - cam.eye) > 110 || !cam.visible(c.pos - V3(8, 0, 8), c.pos + V3(8, 3, 8))) continue;
     gfx::fxQuadFlat(fxShadow, c.pos + V3(0, 0.05f, 0), 1.3f, 2.8f, c.yaw, C4(0, 0, 15, 140));
+    if (lenXZ(c.pos - cam.eye) > 75) continue;  // headlight pools: big blended quads, only up close
     V3 f = fwdOf(c.yaw);
     gfx::fxQuadFlat(fxGlow, c.pos + f * 7.5f + V3(0, 0.06f, 0), 2.6f, 5.5f, c.yaw, C4(255, 230, 170, 90));
     gfx::fxQuadFlat(fxGlow, c.pos - f * 2.8f + V3(0, 0.06f, 0), 1.4f, 1.0f, c.yaw, C4(255, 30, 20, 90));
@@ -1448,7 +1465,7 @@ void drawWorld3D(int sw, int sh) {
   dynGlow.clear();
   auto G2 = [&](V3 p, float s, C4 c) { dynGlow.push_back({p.x, p.y, p.z, s, c.r, c.g, c.b, c.a, 0}); };
   for (const Car& c : cars) {
-    if (lenXZ(c.pos - cam.eye) > 160) continue;
+    if (lenXZ(c.pos - cam.eye) > 160 || !cam.visible(c.pos - V3(4, 0, 4), c.pos + V3(4, 2, 4))) continue;
     V3 f = fwdOf(c.yaw), r = rightOf(c.yaw);
     float L, ly;
     models::carDims(kCarVariants[c.model].type, L, ly);
@@ -1865,6 +1882,12 @@ void gameInit() {
     const CarVariant& v = kCarVariants[i];
     for (int d = 0; d < 3; d++) models::car(mCarNear[i][d], v.type, v.paint, v.extras, false, d);
     models::car(mCarFar[i], v.type, v.paint, v.extras, true);
+  }
+  {
+    auto tris = [](const Model& m) { long t = 0; for (auto& p : m.parts) t += p.count / 3; return t; };
+    printf("[boot] car tris near/far:");
+    for (int i = 0; i < kCarVariantN; i++) printf(" %ld/%ld", tris(mCarNear[i][0]), tris(mCarFar[i]));
+    printf("\n");
   }
   models::arrow(mArrow, C4(60, 255, 90));
   models::arrow(mArrowGold, C4(255, 200, 40));

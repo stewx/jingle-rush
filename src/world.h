@@ -49,7 +49,7 @@ struct Prop {
 };
 struct LightPainter;
 struct Circle { float x, z, r; };
-struct Ramp { V3 c; float yaw, len, w, h; };  // rises along local +z
+struct Ramp { V3 c; float yaw, len, w, h; float cs = 1, sn = 0; };  // rises along local +z (cs/sn of yaw, set by buildGrid)
 struct Bridge { float x0, x1, z, halfW, h; };  // hump-back bridge along X
 struct Spot {
   V3 pos;        // where the sleigh must stop (on the road)
@@ -135,6 +135,10 @@ struct World {
   float gridCell = 16.f, gridOrigin = -40.f;
   std::vector<int> gridBoxes[kGrid][kGrid];
   std::vector<int> gridCircles[kGrid][kGrid];
+  // ground lookups (called thousands of times a frame for draped shadows and glows)
+  std::vector<int> gridRaised[kGrid][kGrid];
+  std::vector<int> gridRamps[kGrid][kGrid];
+  bool groundGridReady = false;
   void buildGrid();
 };
 

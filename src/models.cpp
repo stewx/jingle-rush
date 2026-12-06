@@ -340,11 +340,32 @@ void carDims(int type, float& front, float& lightY) {
   lightY = s.yb + 0.38f;
 }
 
+// Baked shading, free at draw time: paint darkens towards the sills and catches a sheen on
+// upward faces (bonnet, roof); glass fades from dark at the waist to a pale sky reflection.
+static void shadeCar(MeshBuilder& b, C4 paint, C4 glass, float yb, float beltY, float roofY) {
+  const float top = roofY + 0.1f;
+  auto mul = [](uint8_t c, float k) { return (uint8_t)std::min(255.f, c * k + 0.5f); };
+  for (Vtx& v : b.v) {
+    if (v.a > 120) continue;  // lights (glass is slightly emissive too, and still shaded)
+    if (v.r == paint.r && v.g == paint.g && v.b == paint.b) {
+      float t = saturate((v.y - yb) / (top - yb));
+      float k = 0.6f + 0.42f * t + (v.ny > 90 ? 0.14f : 0.f);
+      v.r = mul(v.r, k); v.g = mul(v.g, k); v.b = mul(v.b, k);
+    } else if (v.r == glass.r && v.g == glass.g && v.b == glass.b) {
+      float t = saturate((v.y - beltY) / std::max(0.25f, roofY - beltY));
+      t = t * t * 0.85f;
+      v.r = (uint8_t)(glass.r + (125 - glass.r) * t);
+      v.g = (uint8_t)(glass.g + (155 - glass.g) * t);
+      v.b = (uint8_t)(glass.b + (200 - glass.b) * t);
+    }
+  }
+}
+
 void car(Model& out, int type, C4 paint, int extras, bool far, int damage) {
   MeshBuilder b;
   const CarShape S = carShapeOf(type);
   const float L = S.L, W = S.W, R = S.R, yb = S.yb;
-  const C4 glass(40, 55, 85), trim(45, 45, 52), chrome(190, 195, 205);
+  const C4 glass(58, 78, 112), trim(45, 45, 52), chrome(190, 195, 205);
   const float wf = L - 0.75f, wr = type == CAR_VAN ? -(L - 0.62f) : -(L - 0.75f);
 
   // side profile above the body bottom, front to rear (z, y)
@@ -398,14 +419,14 @@ void car(Model& out, int type, C4 paint, int extras, bool far, int damage) {
   // glass greenhouse, a little narrower than the body; roof slab in paint
   if (!cab.empty()) {
     b.col = glass;
-    b.emi = 0.08f;
+    b.emi = 0.2f;
     b.extrude(cab, -W + 0.1f, W - 0.1f);
     b.emi = 0;
     b.col = paint;
     b.extrude({{roofZ1, roofY}, {roofZ0, roofY}, {roofZ0, roofY + 0.08f}, {roofZ1 - 0.02f, roofY + 0.08f}}, -W + 0.08f, W - 0.08f);
   } else {  // van: windscreen and front side windows laid on the body
     b.col = glass;
-    b.emi = 0.08f;
+    b.emi = 0.2f;
     V2 a(L - 0.3f, 1.16f), c(L - 0.86f, 2.05f);
     V2 dir = c - a, n = V2(dir.y, -dir.x) * (1.f / len(dir));
     b.extrude({a + n * 0.02f, c + n * 0.02f, c - n * 0.02f, a - n * 0.02f}, -W + 0.12f, W - 0.12f);
@@ -427,6 +448,7 @@ void car(Model& out, int type, C4 paint, int extras, bool far, int damage) {
       b.box({-0.35f, roofY + 0.08f, -0.6f}, {0.35f, roofY + 0.34f, -0.25f}, 1 | 2 | 4 | 16 | 32);
       b.emi = 0;
     }
+    shadeCar(b, paint, glass, yb, beltY, roofY);
     gfx::addToModel(out, b, TEX_WHITE);
     return;
   }
@@ -436,6 +458,18 @@ void car(Model& out, int type, C4 paint, int extras, bool far, int damage) {
     float bz = type == CAR_SUV ? -0.15f : -0.38f;
     b.col = paint;
     b.box({-W + 0.09f, beltY - 0.02f, bz - 0.06f}, {W - 0.09f, roofY, bz + 0.06f}, 1 | 2);
+  }
+  // dark sill strip between the wheels, door seam and a chrome handle (side faces only)
+  {
+    const float aw = R + 0.1f;
+    b.col = C4(32, 32, 38);
+    b.box({-W - 0.008f, yb, wr + aw + 0.05f}, {W + 0.008f, yb + 0.11f, wf - aw - 0.05f}, 1 | 2);
+    float seam = type == CAR_SUV ? -0.15f : type == CAR_HATCH ? -0.25f : type == CAR_PICKUP ? -0.58f : type == CAR_VAN ? L - 1.78f : -0.38f;
+    b.col = C4(40, 40, 46);
+    b.box({-W - 0.006f, yb + 0.14f, seam - 0.014f}, {W + 0.006f, beltY - 0.03f, seam + 0.014f}, 1 | 2);
+    b.col = chrome;
+    float hz = seam + (type == CAR_VAN ? 0.5f : 0.28f);
+    b.box({-W - 0.02f, beltY - 0.16f, hz - 0.09f}, {W + 0.02f, beltY - 0.12f, hz + 0.09f}, 1 | 2);
   }
   // underbody fills the arches so you don't see through the car
   b.col = C4(30, 30, 36);
@@ -470,7 +504,7 @@ void car(Model& out, int type, C4 paint, int extras, bool far, int damage) {
       M4 sv = b.xf;
       b.xf = M4::translate({sx * (W - 0.14f), R, wz}) * M4::rotZ(kPi / 2);
       b.col = C4(25, 25, 30);
-      b.cylinder({0, -0.13f, 0}, R, R, 0.26f, 10, true);
+      b.cylinder({0, -0.13f, 0}, R, R, 0.26f, 8, true);
       b.col = chrome;
       b.cylinder({0, sx > 0 ? -0.14f : 0.12f, 0}, R * 0.5f, R * 0.5f, 0.02f, 6, true);
       b.xf = sv;
@@ -574,6 +608,7 @@ void car(Model& out, int type, C4 paint, int extras, bool far, int damage) {
       }
     }
   }
+  shadeCar(b, paint, glass, yb, beltY, roofY);
   gfx::addToModel(out, b, TEX_WHITE);
 }
 
