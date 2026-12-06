@@ -10,7 +10,8 @@ void render(float* interleavedStereo, int frames);  // pull mode for the libretr
 const int kSampleRate = 44100;
 void play(Sfx s, float vol = 1.f, float pitch = 1.f);
 void setMusic(float volume, float tempoMul = 1.f);
-// speed01: 0..1 normalized speed; drift/boost/air flags drive loops
-void setLoops(float speed01, float drift, float boost, bool air);
+// speed01: 0..1 normalized speed; drift/boost/air flags drive loops; engine: the sleigh's motor
+// runs (off on the title screen), revving with throttle 0..1
+void setLoops(float speed01, float drift, float boost, bool air, float throttle = 0, bool engine = false);
 void setMaster(float v);
 }  // namespace audio

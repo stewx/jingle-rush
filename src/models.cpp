@@ -322,62 +322,258 @@ void sleigh(Model& out) {
   gfx::addToModel(out, b, TEX_WHITE);
 }
 
-void car(Model& out, int variant) {
+// ---- traffic cars: faceted profile bodies with wheel arches, glass cabins, festive extras
+struct CarShape { float L, W, R, yb; };
+static CarShape carShapeOf(int type) {
+  switch (type) {
+    case CAR_HATCH: return {1.95f, 0.88f, 0.33f, 0.31f};
+    case CAR_SUV: return {2.35f, 0.98f, 0.42f, 0.40f};
+    case CAR_VAN: return {2.5f, 1.0f, 0.38f, 0.36f};
+    case CAR_PICKUP: return {2.55f, 0.98f, 0.42f, 0.40f};
+    default: return {2.25f, 0.92f, 0.34f, 0.32f};  // sedan, taxi
+  }
+}
+
+void carDims(int type, float& front, float& lightY) {
+  CarShape s = carShapeOf(type);
+  front = s.L;
+  lightY = s.yb + 0.38f;
+}
+
+void car(Model& out, int type, C4 paint, int extras, bool far, int damage) {
   MeshBuilder b;
-  const C4 cols[] = {C4(245, 190, 20), C4(40, 80, 180), C4(60, 140, 70), C4(190, 30, 35), C4(225, 228, 235), C4(110, 60, 140)};
-  C4 c = cols[variant % 6];
-  bool van = variant == 2;
-  float L = van ? 2.4f : 2.2f, W = 0.92f;
-  b.col = c;
-  b.box({-W, 0.32f, -L}, {W, 0.95f, L});
-  // hood slope (front) and trunk
-  float cab0 = van ? -L + 0.2f : -1.25f, cab1 = van ? L - 0.9f : 0.85f, roofY = van ? 2.05f : 1.6f;
-  b.col = C4(45, 60, 90);
-  b.emi = 0.06f;
-  b.box({-W + 0.08f, 0.95f, cab0}, {W - 0.08f, roofY - 0.08f, cab1}, 1 | 2 | 16 | 32);
-  b.emi = 0;
-  b.col = c;
-  b.box({-W + 0.05f, roofY - 0.1f, cab0 - 0.05f}, {W - 0.05f, roofY, cab1 + 0.05f}, 63);
-  // pillars
-  for (float z : {cab0, cab1})
-    for (float x : {-W + 0.06f, W - 0.14f}) b.box({x, 0.95f, z - 0.06f}, {x + 0.08f, roofY - 0.1f, z + 0.06f}, 1 | 2 | 16 | 32);
-  // snow on the roof
-  b.col = C4(240, 245, 255);
-  b.box({-W + 0.15f, roofY, cab0 + 0.1f}, {W - 0.15f, roofY + 0.12f, cab1 - 0.1f}, 1 | 2 | 4 | 16 | 32);
-  // bumpers
-  b.col = C4(60, 60, 70);
-  b.box({-W - 0.02f, 0.28f, L - 0.05f}, {W + 0.02f, 0.5f, L + 0.12f});
-  b.box({-W - 0.02f, 0.28f, -L - 0.12f}, {W + 0.02f, 0.5f, -L + 0.05f});
+  const CarShape S = carShapeOf(type);
+  const float L = S.L, W = S.W, R = S.R, yb = S.yb;
+  const C4 glass(40, 55, 85), trim(45, 45, 52), chrome(190, 195, 205);
+  const float wf = L - 0.75f, wr = type == CAR_VAN ? -(L - 0.62f) : -(L - 0.75f);
+
+  // side profile above the body bottom, front to rear (z, y)
+  std::vector<V2> top;
+  std::vector<V2> cab;     // glass greenhouse
+  float roofZ0 = 0, roofZ1 = 0, roofY = 0;  // roof slab span and height
+  float shieldZ = 0, beltY = 1.f;
+  switch (type) {
+    case CAR_HATCH:
+      top = {{L, 0.78f}, {L - 0.1f, 0.9f}, {L - 0.6f, 0.97f}, {0.55f, 1.0f}, {-L + 0.04f, 1.0f}, {-L, 0.9f}};
+      cab = {{0.55f, 1.0f}, {-0.05f, 1.5f}, {-L + 0.25f, 1.5f}, {-L + 0.06f, 1.0f}};
+      roofZ0 = -L + 0.22f; roofZ1 = 0.0f; roofY = 1.48f; shieldZ = 0.55f; beltY = 1.0f;
+      break;
+    case CAR_SUV:
+      top = {{L, 0.95f}, {L - 0.1f, 1.08f}, {L - 0.8f, 1.18f}, {0.9f, 1.22f}, {-L + 0.02f, 1.22f}, {-L, 1.1f}};
+      cab = {{0.9f, 1.2f}, {0.35f, 1.8f}, {-L + 0.14f, 1.8f}, {-L + 0.04f, 1.2f}};
+      roofZ0 = -L + 0.1f; roofZ1 = 0.38f; roofY = 1.78f; shieldZ = 0.9f; beltY = 1.2f;
+      break;
+    case CAR_VAN:
+      top = {{L, 1.0f}, {L - 0.25f, 1.12f}, {L - 0.9f, 2.15f}, {-L, 2.15f}};
+      roofZ0 = -L + 0.05f; roofZ1 = L - 0.95f; roofY = 2.13f; shieldZ = L - 0.3f; beltY = 1.15f;
+      break;
+    case CAR_PICKUP:
+      top = {{L, 0.98f}, {L - 0.1f, 1.1f}, {L - 0.8f, 1.15f}, {0.55f, 1.17f}, {-0.62f, 1.17f}, {-0.62f, 0.85f}, {-L, 0.85f}};
+      cab = {{0.55f, 1.15f}, {0.05f, 1.72f}, {-0.5f, 1.72f}, {-0.6f, 1.15f}};
+      roofZ0 = -0.53f; roofZ1 = 0.08f; roofY = 1.7f; shieldZ = 0.55f; beltY = 1.17f;
+      break;
+    default:  // sedan, taxi
+      top = {{L, 0.8f}, {L - 0.1f, 0.92f}, {L - 0.7f, 1.0f}, {0.72f, 1.02f}, {-1.3f, 1.02f}, {-L + 0.2f, 0.98f}, {-L, 0.85f}};
+      cab = {{0.72f, 1.0f}, {0.05f, 1.5f}, {-0.95f, 1.5f}, {-1.32f, 1.0f}};
+      roofZ0 = -0.98f; roofZ1 = 0.1f; roofY = 1.48f; shieldZ = 0.72f; beltY = 1.02f;
+      break;
+  }
+
+  // lower body, with wheel arches cut into the bottom edge when close
+  std::vector<V2> prof = {{-L, yb}};
+  if (!far) {
+    const float aw = R + 0.1f, archTop = 2.f * R + 0.05f;
+    for (float wz : {wr, wf}) {
+      prof.push_back({wz - aw, yb});
+      prof.push_back({wz - aw * 0.72f, archTop});
+      prof.push_back({wz + aw * 0.72f, archTop});
+      prof.push_back({wz + aw, yb});
+    }
+  }
+  prof.push_back({L, yb});
+  for (V2 p : top) prof.push_back(p);
+  b.col = paint;
+  b.extrude(prof, -W, W);
+
+  // glass greenhouse, a little narrower than the body; roof slab in paint
+  if (!cab.empty()) {
+    b.col = glass;
+    b.emi = 0.08f;
+    b.extrude(cab, -W + 0.1f, W - 0.1f);
+    b.emi = 0;
+    b.col = paint;
+    b.extrude({{roofZ1, roofY}, {roofZ0, roofY}, {roofZ0, roofY + 0.08f}, {roofZ1 - 0.02f, roofY + 0.08f}}, -W + 0.08f, W - 0.08f);
+  } else {  // van: windscreen and front side windows laid on the body
+    b.col = glass;
+    b.emi = 0.08f;
+    V2 a(L - 0.3f, 1.16f), c(L - 0.86f, 2.05f);
+    V2 dir = c - a, n = V2(dir.y, -dir.x) * (1.f / len(dir));
+    b.extrude({a + n * 0.02f, c + n * 0.02f, c - n * 0.02f, a - n * 0.02f}, -W + 0.12f, W - 0.12f);
+    b.box({-W - 0.01f, 1.22f, L - 1.75f}, {W + 0.01f, 1.9f, L - 0.98f}, 1 | 2);
+    b.emi = 0;
+  }
+  if (far) {
+    b.col = C4(25, 25, 30);
+    for (float wz : {wr, wf}) b.box({-W + 0.02f, 0, wz - R * 0.8f}, {W - 0.02f, 2.f * R, wz + R * 0.8f}, 1 | 2 | 16 | 32);
+    b.emi = 1;
+    b.col = C4(255, 250, 220);
+    b.box({-W + 0.1f, yb + 0.3f, L}, {W - 0.1f, yb + 0.46f, L + 0.03f}, 16);
+    b.col = C4(255, 30, 25);
+    b.box({-W + 0.1f, yb + 0.3f, -L - 0.03f}, {W - 0.1f, yb + 0.46f, -L}, 32);
+    b.emi = 0;
+    if (type == CAR_TAXI) {
+      b.col = C4(255, 240, 150);
+      b.emi = 0.9f;
+      b.box({-0.35f, roofY + 0.08f, -0.6f}, {0.35f, roofY + 0.34f, -0.25f}, 1 | 2 | 4 | 16 | 32);
+      b.emi = 0;
+    }
+    gfx::addToModel(out, b, TEX_WHITE);
+    return;
+  }
+
+  // B-pillar and dark sills under the doors
+  if (type == CAR_SEDAN || type == CAR_TAXI || type == CAR_SUV) {
+    float bz = type == CAR_SUV ? -0.15f : -0.38f;
+    b.col = paint;
+    b.box({-W + 0.09f, beltY - 0.02f, bz - 0.06f}, {W - 0.09f, roofY, bz + 0.06f}, 1 | 2);
+  }
+  // underbody fills the arches so you don't see through the car
+  b.col = C4(30, 30, 36);
+  b.box({-W + 0.28f, yb - 0.06f, -L + 0.3f}, {W - 0.28f, 2.f * R + 0.06f, L - 0.3f}, 1 | 2 | 8 | 16 | 32);
+  // bumpers, grille, plate
+  b.col = trim;
+  b.box({-W - 0.02f, yb - 0.02f, L - 0.04f}, {W + 0.02f, yb + 0.2f, L + 0.1f});
+  b.box({-W - 0.02f, yb - 0.02f, -L - 0.1f}, {W + 0.02f, yb + 0.2f, -L + 0.04f});
+  b.col = C4(28, 28, 32);
+  b.box({-0.42f, yb + 0.24f, L - 0.02f}, {0.42f, yb + 0.42f, L + 0.025f}, 16);
+  b.col = C4(235, 235, 225);
+  b.box({-0.24f, yb + 0.24f, -L - 0.025f}, {0.24f, yb + 0.38f, -L + 0.02f}, 32);
   // lights
-  b.col = C4(255, 250, 220);
   b.emi = 1;
-  b.box({-W + 0.1f, 0.62f, L}, {-W + 0.45f, 0.82f, L + 0.04f});
-  b.box({W - 0.45f, 0.62f, L}, {W - 0.1f, 0.82f, L + 0.04f});
+  b.col = C4(255, 250, 220);
+  b.box({-W + 0.1f, yb + 0.3f, L - 0.02f}, {-W + 0.42f, yb + 0.46f, L + 0.04f}, 4 | 16 | 1 | 2);
+  b.box({W - 0.42f, yb + 0.3f, L - 0.02f}, {W - 0.1f, yb + 0.46f, L + 0.04f}, 4 | 16 | 1 | 2);
   b.col = C4(255, 30, 25);
-  b.box({-W + 0.1f, 0.62f, -L - 0.04f}, {-W + 0.4f, 0.82f, -L});
-  b.box({W - 0.4f, 0.62f, -L - 0.04f}, {W - 0.1f, 0.82f, -L});
+  b.box({-W + 0.08f, yb + 0.3f, -L - 0.04f}, {-W + 0.38f, yb + 0.46f, -L + 0.02f}, 4 | 32 | 1 | 2);
+  b.box({W - 0.38f, yb + 0.3f, -L - 0.04f}, {W - 0.08f, yb + 0.46f, -L + 0.02f}, 4 | 32 | 1 | 2);
   b.emi = 0;
-  if (variant == 0) {  // taxi roof sign + checker stripe
+  // mirrors
+  b.col = paint;
+  for (int s = 0; s < 2; s++) {
+    float x0 = s ? W - 0.02f : -W - 0.16f;
+    b.box({x0, beltY + 0.06f, shieldZ - 0.32f}, {x0 + 0.18f, beltY + 0.2f, shieldZ - 0.2f}, 63);
+  }
+  // wheels with silver hubs
+  for (float wz : {wr, wf})
+    for (int s = 0; s < 2; s++) {
+      float sx = s ? 1.f : -1.f;
+      M4 sv = b.xf;
+      b.xf = M4::translate({sx * (W - 0.14f), R, wz}) * M4::rotZ(kPi / 2);
+      b.col = C4(25, 25, 30);
+      b.cylinder({0, -0.13f, 0}, R, R, 0.26f, 10, true);
+      b.col = chrome;
+      b.cylinder({0, sx > 0 ? -0.14f : 0.12f, 0}, R * 0.5f, R * 0.5f, 0.02f, 6, true);
+      b.xf = sv;
+    }
+
+  // per-type details
+  if (type == CAR_PICKUP) {  // open bed with a load of presents
+    b.col = paint;
+    b.box({-W, 0.85f, -L}, {-W + 0.08f, 1.17f, -0.62f}, 63);
+    b.box({W - 0.08f, 0.85f, -L}, {W, 1.17f, -0.62f}, 63);
+    b.box({-W, 0.85f, -L}, {W, 1.17f, -L + 0.08f}, 63);
+    const C4 gc[] = {C4(200, 30, 40), C4(40, 150, 70), C4(60, 90, 200), C4(240, 200, 60)};
+    const float gz[] = {-L + 0.5f, -1.2f, -L + 0.45f, -1.15f}, gx[] = {-0.4f, -0.45f, 0.38f, 0.42f}, gs[] = {0.32f, 0.26f, 0.28f, 0.34f};
+    for (int i = 0; i < 4; i++) {
+      float s = gs[i];
+      b.col = gc[i];
+      b.box({gx[i] - s, 0.85f, gz[i] - s}, {gx[i] + s, 0.85f + s * 1.6f, gz[i] + s}, 1 | 2 | 4 | 16 | 32);
+      b.col = (i % 2) ? C4(240, 200, 60) : C4(240, 240, 240);
+      b.box({gx[i] - s - 0.01f, 0.85f, gz[i] - 0.05f}, {gx[i] + s + 0.01f, 0.86f + s * 1.6f, gz[i] + 0.05f}, 1 | 2 | 4);
+      b.box({gx[i] - 0.05f, 0.85f, gz[i] - s - 0.01f}, {gx[i] + 0.05f, 0.86f + s * 1.6f, gz[i] + s + 0.01f}, 4 | 16 | 32);
+    }
+  }
+  if (type == CAR_VAN) {  // contrasting band along the sides
+    b.col = paint.r + paint.g + paint.b > 500 ? C4(200, 35, 40) : C4(240, 240, 240);
+    b.box({-W - 0.012f, 1.0f, -L + 0.2f}, {W + 0.012f, 1.12f, L - 1.9f}, 1 | 2);
+    b.col = C4(28, 28, 32);  // rear door seam
+    b.box({-0.02f, yb + 0.25f, -L - 0.012f}, {0.02f, 2.05f, -L}, 32);
+  }
+  if (type == CAR_SUV) {  // roof rails
+    b.col = C4(40, 40, 46);
+    for (float x : {-W + 0.18f, W - 0.26f}) b.box({x, roofY + 0.08f, roofZ0 + 0.15f}, {x + 0.08f, roofY + 0.16f, roofZ1 - 0.15f}, 63);
+  }
+  if (type == CAR_TAXI) {
     b.col = C4(255, 240, 150);
     b.emi = 0.9f;
-    b.box({-0.35f, roofY + 0.12f, -0.2f}, {0.35f, roofY + 0.38f, 0.2f});
+    b.box({-0.35f, roofY + 0.08f, -0.6f}, {0.35f, roofY + 0.34f, -0.25f});
     b.emi = 0;
     for (int i = 0; i < 12; i++) {
       b.col = (i % 2) ? C4(20, 20, 20) : C4(240, 240, 240);
-      float z = -1.8f + i * 0.3f;
-      b.box({W, 0.7f, z}, {W + 0.01f, 0.8f, z + 0.3f}, 1);
-      b.box({-W - 0.01f, 0.7f, z}, {-W, 0.8f, z + 0.3f}, 2);
+      float z = -1.75f + i * 0.28f;
+      b.box({W, 0.72f, z}, {W + 0.012f, 0.82f, z + 0.28f}, 1);
+      b.box({-W - 0.012f, 0.72f, z}, {-W, 0.82f, z + 0.28f}, 2);
     }
   }
-  // wheels
-  b.col = C4(25, 25, 30);
-  for (float z : {-L + 0.65f, L - 0.65f})
-    for (int s = 0; s < 2; s++) {
-      M4 sv = b.xf;
-      b.xf = M4::translate({s ? W - 0.1f : -W + 0.1f, 0.34f, z}) * M4::rotZ(kPi / 2);
-      b.cylinder({0, -0.14f, 0}, 0.34f, 0.34f, 0.28f, 10, true);
-      b.xf = sv;
+  // snow on the roof
+  if (!(extras & CARX_TREE) && type != CAR_TAXI) {
+    b.col = C4(240, 245, 255);
+    float sz0 = roofZ0 + 0.12f, sz1 = roofZ1 - 0.12f;
+    b.box({-W + 0.2f, roofY + 0.08f, sz0}, {W - 0.2f, roofY + 0.17f, sz1}, 1 | 2 | 4 | 16 | 32);
+  }
+  if (extras & CARX_TREE) {  // a Christmas tree tied to the roof
+    float zc = (roofZ0 + roofZ1) * 0.5f, len = std::min(2.2f, roofZ1 - roofZ0 + 0.9f);
+    M4 sv = b.xf;
+    b.xf = M4::translate({0, roofY + 0.4f, zc - len * 0.5f}) * M4::rotX(kPi / 2);
+    b.col = C4(30, 110, 50);
+    b.cylinder({0, 0, 0}, 0.36f, 0.04f, len, 7, true);
+    b.col = C4(110, 70, 40);
+    b.cylinder({0, -0.25f, 0}, 0.07f, 0.07f, 0.26f, 5, false);
+    b.xf = sv;
+    b.col = C4(150, 40, 30);
+    for (float dz : {-0.3f, 0.3f}) b.box({-W + 0.15f, roofY + 0.08f, zc + dz - 0.04f}, {W - 0.15f, roofY + 0.78f, zc + dz + 0.04f}, 1 | 2 | 4 | 16 | 32);
+  }
+  if (extras & CARX_WREATH) {  // wreath on the grille
+    b.col = C4(30, 110, 50);
+    b.torus({0, yb + 0.36f, L + 0.13f}, 0.17f, 0.055f, 10, 5);
+    b.col = C4(210, 30, 35);
+    b.box({-0.08f, yb + 0.5f, L + 0.09f}, {0.08f, yb + 0.6f, L + 0.17f}, 63);
+  }
+  if (damage > 0) {
+    // bend the finished mesh: the same position always moves the same way, so faces stay joined
+    auto hash = [](float x, float y, float z) {
+      float h = std::sin(x * 12.9898f + y * 78.233f + z * 37.719f) * 43758.5453f;
+      return h - std::floor(h);
+    };
+    const float roofMid = (roofZ0 + roofZ1) * 0.5f;
+    for (Vtx& v : b.v) {
+      bool tyre = v.r < 40 && v.g < 40 && v.b < 45;
+      bool hub = v.r == chrome.r && v.g == chrome.g && v.b == chrome.b;
+      if (tyre || hub) continue;
+      float h1 = hash(v.x, v.y, v.z), h2 = hash(v.z, v.x, v.y);
+      float z0 = L - 0.95f;
+      if (v.z > z0 && v.y > yb + 0.05f) {  // front end pushed in and buckled
+        float t = (v.z - z0) / 0.95f;
+        v.z -= t * (damage == 1 ? 0.28f : 0.45f);
+        v.y += (h1 - 0.4f) * 0.12f * t * damage;
+        v.x += (h2 - 0.5f) * 0.08f * t * damage;
+      }
+      if (damage >= 2) {
+        float r0 = -L + 0.75f;
+        if (v.z < r0 && v.y > yb + 0.05f) {  // rear shunt
+          float t = (r0 - v.z) / 0.75f;
+          v.z += t * 0.3f;
+          v.y += (h2 - 0.5f) * 0.1f * t;
+        }
+        if (v.y > roofY - 0.06f) v.y -= 0.14f * std::max(0.f, 1.f - std::fabs(v.z - roofMid) / 1.2f);  // roof caved
+        if (v.r == glass.r && v.g == glass.g && v.b == glass.b) { v.r = 150; v.g = 160; v.b = 175; v.a = 0; }  // cracked glass
+        if (v.a > 200 && v.z > 0 && v.x < 0 && v.r > 240 && v.g > 240) { v.r = v.g = 60; v.b = 60; v.a = 0; }  // dead headlight
+      }
+      if (v.a < 40 && h1 < 0.18f * damage) {  // scrapes and soot
+        v.r = (uint8_t)(v.r * 0.55f); v.g = (uint8_t)(v.g * 0.55f); v.b = (uint8_t)(v.b * 0.55f);
+      }
     }
+  }
   gfx::addToModel(out, b, TEX_WHITE);
 }
 

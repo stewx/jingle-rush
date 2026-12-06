@@ -28,13 +28,16 @@ enum : char {
 
 struct Box2 { float x0, z0, x1, z1, h; };
 // Breakable street furniture
-enum PropType { PROP_LAMP, PROP_CANE, PROP_FENCE, PROP_TREE };
+enum PropType { PROP_LAMP, PROP_CANE, PROP_FENCE, PROP_TREE, PROP_ITEM };
+// everyday street items (PROP_ITEM kinds)
+enum ItemKind { ITEM_TRASH, ITEM_MAILBOX, ITEM_HYDRANT, ITEM_BENCH, ITEM_NEWSBOX, ITEM_METER, ITEM_BUSSTOP, ITEM_COUNT };
 struct Prop {
   int type = PROP_LAMP;
   V3 a, b;          // base (lamp/cane/tree) or fence endpoints a..b
   V3 dir;           // lamp arm direction
   float h = 3;      // cane/tree height
   bool bow = false; // lamp bow / tree decorated
+  int kind = 0;     // PROP_ITEM: ItemKind (dir = side facing the road)
   uint32_t seed = 1;
   bool alive = true;
   float respawn = 0;
@@ -141,6 +144,7 @@ void tree(MeshBuilder& b, std::vector<gfx::PointVtx>* lights, V3 base, float h, 
 void lampLow(MeshBuilder& b, V3 base, V3 out, bool bow);
 void caneLow(MeshBuilder& b, V3 base, float h);
 void treeLow(MeshBuilder& b, V3 base, float h, bool decorated, uint32_t seed);
+void item(MeshBuilder& b, int kind, V3 base, V3 face, bool low);
 }  // namespace props
 
 // Shared model builders used by world + entities
@@ -148,7 +152,12 @@ namespace models {
 void xmasTree(MeshBuilder& b, std::vector<gfx::PointVtx>* lights, V3 p, float h, Rng& r, bool decorated, int detail = 1);
 void snowman(MeshBuilder& b, V3 p, float s, float yaw);
 void sleigh(Model& out);
-void car(Model& out, int variant);
+enum CarType { CAR_SEDAN, CAR_HATCH, CAR_SUV, CAR_VAN, CAR_PICKUP, CAR_TAXI };
+enum CarExtras { CARX_TREE = 1, CARX_WREATH = 2 };
+// far = cheap stand-in (~100 tris) for cars beyond a few dozen metres
+// damage 0..2: crumpled front (1), then rear, sagging roof, cracked glass and a dead headlight (2)
+void car(Model& out, int type, C4 paint, int extras, bool far, int damage = 0);
+void carDims(int type, float& front, float& lightY);
 void arrow(Model& out, C4 col);
 void gift(Model& out, int variant);
 void elf(Model& out, C4 coat);

@@ -43,6 +43,11 @@ static bool sAir = false;
 static float sWindLp = 0, sSkidLp = 0, sBoostLp = 0;
 static uint32_t sNoise = 22222;
 static float sBellTimer = 0;
+// engine: 4-cylinder firing pulses through a load-dependent low-pass, rpm from speed through 5 gears
+static float sThrottle = 0, sRpm = 900, sEngVol = 0;
+static bool sEngineOn = false;
+static double sEngPhase = 0, sEngPhase2 = 0;
+static float sEngLp = 0, sEngLp2 = 0, sEngHp = 0;
 
 // --- music
 static float sMusicVol = 0, sMusicTarget = 0.5f, sTempoMul = 1.f;
@@ -193,17 +198,27 @@ static void callback(void*, Uint8* stream, int len) {
   if (sMusicVol > 0.01f) musicTick(prev, sBeat);
   else { sBeat = 0; sMelIdx = 0; sMelNext = 0; sNextBassBeat = 0; sNextDrumHalf = 0; }  // restart song in sync
 
-  // sleigh bell jingles: rate grows with speed
-  sBellTimer -= n * dt;
-  if (sSpeed > 0.05f && sBellTimer <= 0) {
-    sBellTimer = lerpf(0.35f, 0.11f, sSpeed);
-    float base = 2400.f + (sNoise % 400);
-    noise1(sNoise);
-    for (int k = 0; k < 3; k++)
-      spawn(W_SQUARE, base * (1 + k * 0.37f), base * (1 + k * 0.37f) * 0.98f, 0.09f, 0.022f * (0.4f + sSpeed), k * 0.012f, 1.f, 0.5f, 0.07f);
+  // engine rpm: climbs through each gear, drops on the shift; free-revs in the air or standing
+  {
+    static const float tops[5] = {0.16f, 0.32f, 0.5f, 0.72f, 1.0f};
+    float s = sSpeed, lo = 0, frac = 0;
+    int g = 0;
+    while (g < 4 && s > tops[g]) { lo = tops[g]; g++; }
+    frac = saturate((s - lo) / (tops[g] - lo));
+    float target = (g == 0 ? 950.f : 2300.f) + frac * (g == 0 ? 4300.f : 3600.f);
+    if (s < 0.03f) target = 900.f + sThrottle * 2600.f;  // revving on the spot
+    target += sThrottle * 350.f + sBoost * 600.f;
+    if (sAir) target = std::max(target, 3800.f + sThrottle * 2200.f);
+    float k = std::min(1.f, n * dt * (target < sRpm ? 9.f : 6.f));
+    sRpm += (target - sRpm) * k;
+    float vol = sEngineOn ? 0.045f + 0.07f * sThrottle + 0.035f * s + 0.03f * sBoost : 0.f;
+    sEngVol += (vol - sEngVol) * std::min(1.f, n * dt * 6.f);
   }
+  const float engF = sRpm / 60.f * 2.f;                                   // firing frequency
+  const float engLoad = saturate(sThrottle * 0.7f + sSpeed * 0.3f + sBoost * 0.3f);
+  const float engCut = 0.035f + 0.11f * engLoad + sRpm * 0.000006f;       // brighter under load
 
-  float windAmt = 0.02f + sSpeed * 0.14f + (sAir ? 0.06f : 0);
+  float windAmt = 0.015f + sSpeed * 0.09f + (sAir ? 0.05f : 0);
   float windLp = 0.02f + sSpeed * 0.08f;
   for (int i = 0; i < n; i++) {
     float s = 0;
@@ -215,6 +230,21 @@ static void callback(void*, Uint8* stream, int len) {
     s += sSkidLp * sDrift * 0.12f;
     sBoostLp += (nz - sBoostLp) * 0.12f;
     s += sBoostLp * sBoost * 0.2f;
+    if (sEngVol > 0.001f) {
+      sEngPhase += engF * dt;
+      sEngPhase -= std::floor(sEngPhase);
+      sEngPhase2 += engF * 0.5f * dt;
+      sEngPhase2 -= std::floor(sEngPhase2);
+      float fr = (float)sEngPhase;
+      float pulse = std::exp(-5.f * fr) - 0.2f;                            // combustion kick
+      float lope = 0.3f * std::sin((float)sEngPhase2 * 2.f * kPi);          // uneven firing
+      float grit = 0.25f * nz * std::exp(-9.f * fr);                       // exhaust rasp
+      float raw = pulse + lope + grit;
+      sEngLp += (raw - sEngLp) * engCut;
+      sEngLp2 += (sEngLp - sEngLp2) * engCut;
+      sEngHp += (sEngLp2 - sEngHp) * 0.002f;                               // remove DC
+      s += (sEngLp2 - sEngHp) * sEngVol * 4.f;
+    }
     s *= sMaster;
     PROBE({ float a = std::fabs(s); if (a > gProbePreClipMax) gProbePreClipMax = a; if (a > 1.f) gProbeOver1++;
             int act = 0; for (auto& v : sVoices) act += v.on; if (act > gProbeActiveMax) gProbeActiveMax = act; })
@@ -262,10 +292,11 @@ void setMusic(float volume, float tempoMul) {
   SDL_UnlockAudioDevice(sDev);
 }
 
-void setLoops(float speed01, float drift, float boost, bool air) {
+void setLoops(float speed01, float drift, float boost, bool air, float throttle, bool engine) {
   if (!sDev) return;
   SDL_LockAudioDevice(sDev);
   sSpeed = saturate(speed01); sDrift = saturate(drift); sBoost = saturate(boost); sAir = air;
+  sThrottle = saturate(throttle); sEngineOn = engine;
   SDL_UnlockAudioDevice(sDev);
 }
 

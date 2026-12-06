@@ -25,7 +25,8 @@ int main(int argc, char** argv) {
     float speed = std::min(1.0, t / 6.0) * (0.7 + 0.3 * std::sin(t * 0.7));
     float drift = std::fmod(t, 7.0) > 5.0 ? 1.f : 0.f;
     float boost = std::fmod(t, 11.0) > 9.0 ? 1.f : 0.f;
-    audio::setLoops(speed, drift, boost, std::fmod(t, 13.0) > 12.5);
+    float thr = std::fmod(t, 9.0) < 7.0 ? 1.f : 0.f;
+    audio::setLoops(speed, drift, boost, std::fmod(t, 13.0) > 12.5, thr, true);
     // game events at ~40 fps
     if (rand() % 60 == 0) audio::play(SFX_CRASH, 0.8f);
     if (rand() % 90 == 0) audio::play(SFX_HORN, 0.5f, 1.f);

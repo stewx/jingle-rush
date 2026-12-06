@@ -17,17 +17,40 @@ const float kMaxSpeed = 34.f;      // m/s (~122 km/h)
 const float kBoostSpeed = 46.f;    // m/s (~165 km/h)
 const float kGravity = 30.f;
 const int kLoad = 5;               // presents per trip
-const int kNumCars = 30;
+// Traffic: a pool kept within ~200 m of the sleigh (far cars are recycled to roads near you,
+// out of sight), so the streets around you stay busy without simulating the whole town.
+const int kNumCars = 64;
+const float kCarNearLod = 50.f;  // full detail closer than this
+using namespace models;  // car types and extras
+struct CarVariant { int type; C4 paint; int extras; int weight; };
+const CarVariant kCarVariants[] = {
+    {CAR_TAXI, C4(245, 190, 20), 0, 3},
+    {CAR_SEDAN, C4(185, 28, 35), CARX_WREATH, 3},
+    {CAR_SEDAN, C4(40, 80, 180), 0, 3},
+    {CAR_SEDAN, C4(225, 228, 235), CARX_TREE, 2},
+    {CAR_SEDAN, C4(155, 160, 170), 0, 3},
+    {CAR_HATCH, C4(50, 135, 75), 0, 3},
+    {CAR_HATCH, C4(225, 110, 30), CARX_WREATH, 2},
+    {CAR_HATCH, C4(30, 140, 150), 0, 2},
+    {CAR_SUV, C4(40, 42, 50), CARX_TREE, 2},
+    {CAR_SUV, C4(110, 60, 140), 0, 2},
+    {CAR_SUV, C4(230, 215, 170), CARX_WREATH, 2},
+    {CAR_VAN, C4(235, 235, 240), 0, 2},
+    {CAR_VAN, C4(180, 30, 35), 0, 2},
+    {CAR_PICKUP, C4(170, 30, 35), 0, 2},
+    {CAR_PICKUP, C4(45, 85, 140), CARX_TREE, 2},
+};
+const int kCarVariantN = sizeof(kCarVariants) / sizeof(kCarVariants[0]);
 const float kDeliverRadius = 8.f;
 const float kDeliverSpeed = 10.f;  // must slow below this to drop off
 
 // ------------------------------------------------------------------ state
 World world;
-Model mSleigh, mCars[6], mArrow, mArrowGold, mGift[5], mElf[3], mSnowman;
+Model mSleigh, mCarNear[kCarVariantN][3], mCarFar[kCarVariantN], mArrow, mArrowGold, mGift[5], mElf[3], mSnowman;
 Model mPerson[8];
 // pedestrian model index: 0..2 elves, 3..10 townsfolk
 const Model& pedModel(int m) { return m < 3 ? mElf[m] : mPerson[m - 3]; }
-Model mLampPole, mCaneChunk, mPlank, mPost;  // debris pieces
+Model mLampPole, mCaneChunk, mPlank, mPost, mItem[ITEM_COUNT];  // debris pieces
 gfx::Camera cam;
 gfx::Env env;
 Rng rng(20261224);
@@ -58,7 +81,10 @@ struct Car {
   int ni = 0, nj = 0, dir = 0;  // heading towards node (ni,nj) in direction dir
   V3 target;
   bool toEntry = false;
-  int model = 0;
+  int model = 0;      // index into kCarVariants
+  float lane = 4.f;   // offset right of the road centre (two lanes each way)
+  int damage = 0;     // 0 clean, 1 dented, 2 wrecked (smokes)
+  float smokeT = 0;
   float honkCool = 0, bump = 0, nearCool = 0;
   V3 knock;
 };
@@ -294,8 +320,10 @@ V3 guidePoint() {
 }
 
 // ------------------------------------------------------------------ setup
-void placeCar(Car& c) {
-  for (int tries = 0; tries < 50; tries++) {
+// Put a car on a random road. With a centre: 70-190 m from it, not in front of the camera, and
+// clear of other cars.
+bool placeCar(Car& c, const V3* centre = nullptr) {
+  for (int tries = 0; tries < 60; tries++) {
     int i = rng.irange(0, kBlocks), j = rng.irange(0, kBlocks), d = rng.irange(0, 3);
     static const int di[4] = {1, 0, -1, 0}, dj[4] = {0, 1, 0, -1};
     int ni = i + di[d], nj = j + dj[d];
@@ -303,24 +331,49 @@ void placeCar(Car& c) {
     V3 a = nodePos(i, j), b = nodePos(ni, nj);
     V3 f = norm(b - a);
     float yaw = yawOf(f);
-    V3 p = lerp(a, b, rng.range(0.3f, 0.7f)) + rightOf(yaw) * 4.f;
-    if (lenXZ(p - world.startPos) < 40) continue;
-    c.pos = p; c.yaw = yaw; c.ni = ni; c.nj = nj; c.dir = d;
-    c.target = b + rightOf(yaw) * 4.f - f * (kRoadW * 0.5f + 1.f);
+    float lane = rng.chance(0.5f) ? 2.2f : 5.6f;
+    V3 p = lerp(a, b, rng.range(0.3f, 0.7f)) + rightOf(yaw) * lane;
+    if (lenXZ(p - world.startPos) < 30) continue;
+    if (centre) {
+      V3 to = p - *centre;
+      float dist = lenXZ(to);
+      if (dist < 70 || dist > 190) continue;
+      if (dist < 150 && dot(to * (1.f / dist), fwdOf(G.camYaw)) > 0.35f) continue;  // would pop in view
+    }
+    bool clear = true;
+    for (const Car& o : cars) if (&o != &c && lenXZ(o.pos - p) < 9.f) { clear = false; break; }
+    if (!clear) continue;
+    c.pos = p; c.yaw = yaw; c.ni = ni; c.nj = nj; c.dir = d; c.lane = lane;
+    c.pos.y = world.groundHeight(p.x, p.z);
+    c.target = b + rightOf(yaw) * lane - f * (kRoadW * 0.5f + 1.f);
     c.toEntry = false;
-    c.cruise = rng.range(10.f, 15.f);
+    c.cruise = rng.range(10.f, 15.f) * (lane < 4.f ? 1.1f : 0.92f);  // inner lane a bit quicker
     c.speed = c.cruise;
-    return;
+    c.bump = 0;
+    c.damage = 0;
+    return true;
   }
+  return false;
+}
+
+int pickCarVariant() {
+  int total = 0;
+  for (const CarVariant& v : kCarVariants) total += v.weight;
+  int r = rng.irange(0, total - 1);
+  for (int i = 0; i < kCarVariantN; i++) { if (r < kCarVariants[i].weight) return i; r -= kCarVariants[i].weight; }
+  return 0;
 }
 
 void resetEntities() {
   cars.clear();
+  cars.reserve(kNumCars);
   for (int i = 0; i < kNumCars; i++) {
-    Car c;
-    c.model = i % 6;
-    placeCar(c);
-    cars.push_back(c);
+    cars.push_back(Car());
+    Car& c = cars.back();
+    c.model = pickCarVariant();
+    // most start around the start square, the rest anywhere
+    V3 home = world.startPos;
+    if (!(i < kNumCars * 3 / 4 && placeCar(c, &home))) placeCar(c);
   }
   elves.clear();
   for (V3 p : world.pedSpots) {
@@ -341,7 +394,9 @@ void resetEntities() {
     skaters.push_back(k);
   }
   snowmen.clear();
+  Rng snowRng(4242);  // fixed: the same third of the spots every game
   for (V3 p : world.snowmanSpots) {
+    if (!snowRng.chance(0.35f)) continue;
     Snowman s;
     s.pos = p;
     {  // face the nearest street
@@ -540,6 +595,18 @@ void updateCars(float dt) {
   static const int di[4] = {1, 0, -1, 0}, dj[4] = {0, 1, 0, -1};
   for (Car& c : cars) {
     c.honkCool -= dt; c.nearCool -= dt;
+    if (c.damage == 2 && (c.smokeT -= dt) <= 0 && lenXZ(c.pos - sl.pos) < 90) {  // wrecks smoke from the bonnet
+      float L, ly;
+      models::carDims(kCarVariants[c.model].type, L, ly);
+      c.smokeT = 0.09f;
+      spawn(c.pos + fwdOf(c.yaw) * (L - 0.7f) + V3(rng.range(-0.3f, 0.3f), 1.2f, rng.range(-0.3f, 0.3f)), V3(rng.range(-0.4f, 0.4f), rng.range(1.2f, 2.2f), rng.range(-0.4f, 0.4f)),
+            rng.range(1.2f, 2.0f), rng.range(0.5f, 0.9f), C4(70, 70, 76, 150), false, -0.6f, 0.6f);
+    }
+    if (lenXZ(c.pos - sl.pos) > 215.f) {  // left the neighbourhood: bring it back somewhere near, unseen
+      V3 home = sl.pos;
+      if (placeCar(c, &home)) c.model = pickCarVariant();
+      continue;
+    }
     if (c.bump > 0) {
       c.bump -= dt;
       c.pos += c.knock * dt;
@@ -549,14 +616,14 @@ void updateCars(float dt) {
     }
     V3 f = fwdOf(c.yaw);
     // look ahead for the sleigh / other cars
-    float want = c.cruise;
+    float want = c.cruise * (c.damage == 2 ? 0.6f : c.damage == 1 ? 0.85f : 1.f);  // wrecks limp along
     auto blockCheck = [&](V3 o, float rad) {
       V3 d = o - c.pos;
       float ahead = dot(d, f), side = std::fabs(dot(d, rightOf(c.yaw)));
       if (ahead > 0 && ahead < 14 && side < rad) want = std::min(want, std::max(0.f, (ahead - 5.f) * 1.4f));
     };
     blockCheck(sl.pos, 2.6f);
-    for (const Car& o : cars) if (&o != &c) blockCheck(o.pos, 2.0f);
+    for (const Car& o : cars) if (&o != &c) blockCheck(o.pos, 1.7f);
     if (want < 1.f && lenXZ(sl.pos - c.pos) < 12 && c.honkCool <= 0 && G.phase == PH_PLAY) {
       audio::play(SFX_HORN, 0.5f, rng.range(0.9f, 1.1f));
       c.honkCool = rng.range(2.f, 4.f);
@@ -571,7 +638,7 @@ void updateCars(float dt) {
         V3 a = nodePos(c.ni - di[c.dir], c.nj - dj[c.dir]), b = nodePos(c.ni, c.nj);
         (void)a;
         V3 fd = V3((float)di[c.dir], 0, (float)dj[c.dir]);
-        c.target = b + rightOf(yawOf(fd)) * 4.f - fd * (kRoadW * 0.5f + 1.f);
+        c.target = b + rightOf(yawOf(fd)) * c.lane - fd * (kRoadW * 0.5f + 1.f);
       } else {
         // at an intersection: choose a new direction (no U-turns unless forced)
         int opts[3], n = 0;
@@ -587,7 +654,7 @@ void updateCars(float dt) {
         V3 fd = V3((float)di[nd], 0, (float)dj[nd]);
         c.dir = nd;
         c.ni += di[nd]; c.nj += dj[nd];
-        c.target = node + rightOf(yawOf(fd)) * 4.f + fd * (kRoadW * 0.5f + 1.f);
+        c.target = node + rightOf(yawOf(fd)) * c.lane + fd * (kRoadW * 0.5f + 1.f);
         c.toEntry = true;
       }
       to = c.target - c.pos;
@@ -612,6 +679,14 @@ void updateCars(float dt) {
         c.knock = -nn * (impact * 0.5f);
         c.bump = 0.8f;
         if (impact > 5.f && sl.hitCool <= 0) {
+          int was = c.damage;
+          c.damage = std::min(2, c.damage + (impact > 20.f ? 2 : 1));
+          if (c.damage > was) {  // bits fly off
+            for (int k = 0; k < 14 * (c.damage - was); k++)
+              spawn(c.pos + V3(0, 0.9f, 0) + nn * 1.2f, V3(rng.range(-3.f, 3.f), rng.range(2.f, 6.f), rng.range(-3.f, 3.f)) - nn * rng.range(1.f, 4.f), rng.range(0.6f, 1.2f), rng.range(0.1f, 0.22f),
+                    rng.chance(0.4f) ? kCarVariants[c.model].paint : (rng.chance(0.5f) ? C4(200, 220, 240) : C4(60, 60, 66)), false, 16.f, 0.5f);
+            if (c.damage == 2 && G.phase == PH_PLAY) addPoints(15, "WRECKED!");
+          }
           audio::play(SFX_CRASH, saturate(impact / 25.f) + 0.2f);
           audio::play(SFX_HORN, 0.6f, 1.15f);
           G.shake = std::max(G.shake, saturate(impact / 25.f));
@@ -800,6 +875,56 @@ void smash(int i) {
     G.shake = std::max(G.shake, small ? 0.1f : 0.2f);
     sl.vel = sl.vel * (small ? 0.97f : 0.92f);
     if (G.phase == PH_PLAY) addPoints(small ? 5 : 10, "TIMBER!");
+  } else if (pr.type == PROP_ITEM) {
+    float hh = pr.kind == ITEM_BUSSTOP ? 1.3f : 0.5f;
+    addDebris(&mItem[pr.kind], pr.a + V3(0, hh, 0), kick(4, 8, 3), V3(rng.range(-10, 10), rng.range(-6, 6), rng.range(-10, 10)), V3(0, hh, 0), rng.range(5.f, 7.f));
+    debris.back().ang = V3(0, std::atan2(pr.dir.x, pr.dir.z), 0);
+    V3 c = pr.a + V3(0, 0.6f, 0);
+    V3 hv(sl.vel.x, 0, sl.vel.z);
+    const char* label = "SMASH!";
+    int pts = 5;
+    switch (pr.kind) {
+      case ITEM_TRASH:  // rubbish everywhere
+        for (int k = 0; k < 40; k++) {
+          static const C4 junk[] = {C4(235, 235, 225), C4(150, 110, 70), C4(90, 150, 90), C4(200, 60, 50)};
+          spawn(c, norm(V3(rng.range(-1, 1), rng.range(0.2f, 1.3f), rng.range(-1, 1))) * rng.range(3, 8) + hv * 0.3f, rng.range(0.8f, 1.6f), rng.range(0.12f, 0.25f), junk[rng.next() % 4], false, 10.f, 0.8f);
+        }
+        label = "TRASHED!"; pts = 5;
+        break;
+      case ITEM_MAILBOX:  // a blizzard of letters
+        for (int k = 0; k < 60; k++)
+          spawn(c + V3(0, 0.5f, 0), norm(V3(rng.range(-1, 1), rng.range(0.4f, 1.5f), rng.range(-1, 1))) * rng.range(2, 7) + hv * 0.25f, rng.range(1.2f, 2.2f), rng.range(0.15f, 0.22f), C4(250, 250, 240), false, 3.f, 1.5f);
+        label = "SPECIAL DELIVERY!"; pts = 15;
+        break;
+      case ITEM_HYDRANT:  // geyser
+        for (int k = 0; k < 90; k++)
+          spawn(pr.a + V3(0, 0.4f, 0), V3(rng.range(-1.2f, 1.2f), rng.range(8, 15), rng.range(-1.2f, 1.2f)), rng.range(0.8f, 1.6f), rng.range(0.15f, 0.35f), rng.chance(0.5f) ? C4(200, 230, 255, 220) : C4(255, 255, 255, 200), false, 14.f, 0.4f);
+        label = "MAKING A SPLASH!"; pts = 15;
+        break;
+      case ITEM_BENCH:
+        for (int k = 0; k < 24; k++)
+          spawn(c, kick(2, 6, 3) * 0.6f, rng.range(0.5f, 1.1f), rng.range(0.1f, 0.2f), rng.chance(0.5f) ? C4(150, 100, 60) : C4(240, 245, 255), false, 12.f, 0.6f);
+        label = "BENCHED!"; pts = 10;
+        break;
+      case ITEM_NEWSBOX:
+        for (int k = 0; k < 40; k++)
+          spawn(c, norm(V3(rng.range(-1, 1), rng.range(0.3f, 1.3f), rng.range(-1, 1))) * rng.range(2, 6) + hv * 0.3f, rng.range(1.f, 2.f), rng.range(0.18f, 0.28f), rng.chance(0.7f) ? C4(235, 235, 230) : C4(60, 60, 60), false, 4.f, 1.4f);
+        label = "EXTRA! EXTRA!"; pts = 10;
+        break;
+      case ITEM_METER:  // coins!
+        for (int k = 0; k < 30; k++)
+          spawn(pr.a + V3(0, 1.2f, 0), norm(V3(rng.range(-1, 1), rng.range(0.5f, 1.5f), rng.range(-1, 1))) * rng.range(3, 7), rng.range(0.6f, 1.2f), rng.range(0.1f, 0.16f), C4(255, 215, 90), true, 16.f, 0.4f);
+        label = "JACKPOT!"; pts = 10;
+        break;
+      default:
+        label = "MISSED THE BUS!"; pts = 10;
+        break;
+    }
+    burst(pr.a + V3(0, 0.3f, 0), 10, 4.f, 0.6f, false, false);
+    audio::play(pr.kind == ITEM_TRASH || pr.kind == ITEM_METER || pr.kind == ITEM_HYDRANT ? SFX_CRASH : SFX_CRACK, 0.7f, rng.range(0.9f, 1.2f));
+    sl.vel = sl.vel * 0.98f;
+    G.shake = std::max(G.shake, 0.08f);
+    if (G.phase == PH_PLAY) addPoints(pts, label);
   } else {
 
     V3 d = pr.b - pr.a;
@@ -869,7 +994,8 @@ void updateProps(float dt) {
     }
     if (!canSmash || std::fabs(pr.a.x - sl.pos.x) > 12.f || std::fabs(pr.a.z - sl.pos.z) > 12.f) continue;
     float d = pr.type == PROP_FENCE ? distToSegXZ(sl.pos, pr.a, pr.b) : lenXZ(pr.a - sl.pos);
-    float r = pr.type == PROP_FENCE ? kSleighR : pr.type == PROP_TREE ? kSleighR + 0.2f + pr.h * 0.05f : kSleighR + 0.35f;
+    float r = pr.type == PROP_FENCE ? kSleighR : pr.type == PROP_TREE ? kSleighR + 0.2f + pr.h * 0.05f
+            : pr.type == PROP_ITEM ? kSleighR + (pr.kind == ITEM_BENCH ? 0.7f : 0.3f) : kSleighR + 0.35f;
     if (d < r) smash(i);
   }
 }
@@ -1243,7 +1369,8 @@ void drawWorld3D(int sw, int sh) {
   // traffic
   for (const Car& c : cars) {
     if (!cam.visible(c.pos - V3(3, 0, 3), c.pos + V3(3, 3, 3))) continue;
-    gfx::drawModel(mCars[c.model], M4::translate(c.pos) * M4::rotY(c.yaw), false);
+    bool nearCar = lenXZ(c.pos - cam.eye) < kCarNearLod;
+    gfx::drawModel(nearCar ? mCarNear[c.model][c.damage] : mCarFar[c.model], M4::translate(c.pos) * M4::rotY(c.yaw), false);
   }
   for (const Debris& d : debris) gfx::drawModel(*d.m, M4::translate(d.p) * rotOf(d.ang) * M4::scale({d.scale, d.scale, d.scale}), false);
   for (const Skater& k : skaters) {
@@ -1276,7 +1403,7 @@ void drawWorld3D(int sw, int sh) {
   if (!gfx::gFxGround) gfx::gFxGround = [](float x, float z) { return world.groundHeight(x, z); };
   gfx::fxQuadFlat(fxShadow, V3(sl.pos.x, world.groundHeight(sl.pos.x, sl.pos.z) + 0.04f, sl.pos.z), 1.3f, 2.6f, sl.yaw, C4(0, 0, 15, (int)(150 * saturate(1.f - (sl.pos.y - world.groundHeight(sl.pos.x, sl.pos.z)) * 0.2f))));
   for (const Car& c : cars) {
-    if (lenXZ(c.pos - cam.eye) > 160) continue;
+    if (lenXZ(c.pos - cam.eye) > 110 || !cam.visible(c.pos - V3(8, 0, 8), c.pos + V3(8, 3, 8))) continue;
     gfx::fxQuadFlat(fxShadow, c.pos + V3(0, 0.05f, 0), 1.3f, 2.8f, c.yaw, C4(0, 0, 15, 140));
     V3 f = fwdOf(c.yaw);
     gfx::fxQuadFlat(fxGlow, c.pos + f * 7.5f + V3(0, 0.06f, 0), 2.6f, 5.5f, c.yaw, C4(255, 230, 170, 90));
@@ -1320,13 +1447,14 @@ void drawWorld3D(int sw, int sh) {
   dynGlow.clear();
   auto G2 = [&](V3 p, float s, C4 c) { dynGlow.push_back({p.x, p.y, p.z, s, c.r, c.g, c.b, c.a, 0}); };
   for (const Car& c : cars) {
-    if (lenXZ(c.pos - cam.eye) > 200) continue;
+    if (lenXZ(c.pos - cam.eye) > 160) continue;
     V3 f = fwdOf(c.yaw), r = rightOf(c.yaw);
-    float L = c.model == 2 ? 2.4f : 2.2f;
-    G2(c.pos + f * (L + 0.1f) + r * 0.62f + V3(0, 0.72f, 0), 1.3f, C4(255, 245, 210, 220));
-    G2(c.pos + f * (L + 0.1f) - r * 0.62f + V3(0, 0.72f, 0), 1.3f, C4(255, 245, 210, 220));
-    G2(c.pos - f * (L + 0.1f) + r * 0.65f + V3(0, 0.72f, 0), 0.9f, C4(255, 40, 30, 200));
-    G2(c.pos - f * (L + 0.1f) - r * 0.65f + V3(0, 0.72f, 0), 0.9f, C4(255, 40, 30, 200));
+    float L, ly;
+    models::carDims(kCarVariants[c.model].type, L, ly);
+    G2(c.pos + f * (L + 0.1f) + r * 0.62f + V3(0, ly, 0), 1.3f, C4(255, 245, 210, 220));
+    G2(c.pos + f * (L + 0.1f) - r * 0.62f + V3(0, ly, 0), 1.3f, C4(255, 245, 210, 220));
+    G2(c.pos - f * (L + 0.1f) + r * 0.65f + V3(0, ly, 0), 0.9f, C4(255, 40, 30, 200));
+    G2(c.pos - f * (L + 0.1f) - r * 0.65f + V3(0, ly, 0), 0.9f, C4(255, 40, 30, 200));
   }
   {
     V3 r = rightOf(sl.yaw), f = fwdOf(sl.yaw);
@@ -1727,7 +1855,11 @@ void gameInit() {
   ui::init();
   world.generate(1225);
   models::sleigh(mSleigh);
-  for (int i = 0; i < 6; i++) models::car(mCars[i], i);
+  for (int i = 0; i < kCarVariantN; i++) {
+    const CarVariant& v = kCarVariants[i];
+    for (int d = 0; d < 3; d++) models::car(mCarNear[i][d], v.type, v.paint, v.extras, false, d);
+    models::car(mCarFar[i], v.type, v.paint, v.extras, true);
+  }
   models::arrow(mArrow, C4(60, 255, 90));
   models::arrow(mArrowGold, C4(255, 200, 40));
   for (int i = 0; i < 5; i++) models::gift(mGift[i], i);
@@ -1755,6 +1887,10 @@ void gameInit() {
     b.col = C4(235, 235, 240);
     b.box({-0.06f, -0.48f, -0.06f}, {0.06f, 0.48f, 0.06f});
     gfx::addToModel(mPost, b, TEX_WHITE);
+    for (int k = 0; k < ITEM_COUNT; k++) {  // whole items, centred, for tumbling away when hit
+      props::item(b, k, V3(0, k == ITEM_BUSSTOP ? -1.3f : -0.5f, 0), V3(0, 0, 1), false);
+      gfx::addToModel(mItem[k], b, TEX_WHITE);
+    }
   }
   for (int k = 0; k < 2; k++) {  // unit-height trees (scaled per prop) for the toppling debris
     MeshBuilder b;
@@ -1999,7 +2135,7 @@ void gameFrame(float frameDt, const Input& in0, int sw, int sh) {
   G.speedKmh = damp(G.speedKmh, spd * 3.6f, 10.f, dt);
   G.boostLines = damp(G.boostLines, sl.boosting ? 1.f : 0.f, 6.f, dt);
   if (G.phase == PH_TITLE) audio::setLoops(0, 0, 0, false);
-  else audio::setLoops(spd / kBoostSpeed, sl.drift, sl.boosting ? 1.f : 0.f, !sl.grounded);
+  else audio::setLoops(spd / kBoostSpeed, sl.drift, sl.boosting ? 1.f : 0.f, !sl.grounded, std::max(in.throttle, in.brake * 0.6f), G.phase == PH_PLAY || G.phase == PH_COUNTDOWN);
 
   // ---- render
   gStats = Stats();

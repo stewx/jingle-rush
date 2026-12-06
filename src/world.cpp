@@ -262,6 +262,30 @@ struct Gen {
     lm.blob(head.x, head.z, 11.f, C4(255, 175, 95), 0.75f);
   }
 
+  void streetItem(int kind, V3 p, V3 face) {
+    Prop pr;
+    pr.type = PROP_ITEM; pr.kind = kind; pr.a = p; pr.dir = face;
+    w.addProp(pr);
+  }
+
+  // a few everyday items along one sidewalk: p0 = point on the curb line at t=0, along = street
+  // direction, out = towards the road
+  void sidewalkItems(V3 mid, V3 along, V3 out) {
+    static const int weights[ITEM_COUNT] = {5, 3, 3, 3, 2, 3, 1};
+    for (float t : {-20.f, -11.5f, -5.f, 5.f, 11.5f, 20.f}) {
+      if (!r.chance(0.55f)) continue;
+      int total = 0, k = 0;
+      for (int x : weights) total += x;
+      int pick = r.irange(0, total - 1);
+      while (pick >= weights[k]) pick -= weights[k++];
+      float in = k == ITEM_BENCH ? 2.6f : k == ITEM_NEWSBOX ? 2.9f : 1.0f;  // benches/news boxes sit back
+      V3 p = mid + along * (t + r.range(-1.5f, 1.5f)) - out * in;
+      V3 face = k == ITEM_NEWSBOX ? -out : out;
+      if (k == ITEM_HYDRANT) face = along;
+      streetItem(k, p, face);
+    }
+  }
+
   void candyPole(V3 p, float h) {
     Prop pr;
     pr.type = PROP_CANE; pr.a = p; pr.h = h;
@@ -358,6 +382,10 @@ struct Gen {
         if (sW) lamp({x0 + 0.9f, y, cz + t}, {-1, 0, 0});
         if (sE) lamp({x1 - 0.9f, y, cz + t}, {1, 0, 0});
       }
+    if (sN) sidewalkItems({cx, y, z0}, {1, 0, 0}, {0, 0, -1});
+    if (sS) sidewalkItems({cx, y, z1}, {1, 0, 0}, {0, 0, 1});
+    if (sW) sidewalkItems({x0, y, cz}, {0, 0, 1}, {-1, 0, 0});
+    if (sE) sidewalkItems({x1, y, cz}, {0, 0, 1}, {1, 0, 0});
     if (sN && sW) candyPole({x0 + 1.2f, y, z0 + 1.2f}, 3.f);
     if (sN && sE) candyPole({x1 - 1.2f, y, z0 + 1.2f}, 3.f);
     if (sS && sW) candyPole({x0 + 1.2f, y, z1 - 1.2f}, 3.f);
@@ -1585,6 +1613,121 @@ void treeLow(MeshBuilder& b, V3 p, float h, bool decorated, uint32_t seed) {
   b.cylinder(p + V3(0, h * 0.83f, 0), h * 0.08f, 0.f, h * 0.17f, 5, false);
   (void)decorated;  // its lights are sprites, drawn either way
 }
+// Everyday street items. Local frame: base at the origin, +z faces the road.
+void item(MeshBuilder& b, int kind, V3 base, V3 face, bool low) {
+  M4 saved = b.xf;
+  b.xf = saved * M4::translate(base) * M4::rotY(std::atan2(face.x, face.z));
+  b.emi = 0;
+  const C4 snow(240, 245, 255), iron(40, 42, 48);
+  int seg = low ? 5 : 8;
+  switch (kind) {
+    case ITEM_TRASH:
+      b.col = C4(40, 95, 60);
+      b.cylinder({0, 0, 0}, 0.3f, 0.33f, 0.92f, seg, false);
+      if (!low) {
+        b.col = C4(200, 205, 210);
+        b.cylinder({0, 0.55f, 0}, 0.335f, 0.335f, 0.06f, seg, false);
+      }
+      b.col = C4(30, 70, 45);
+      b.cylinder({0, 0.92f, 0}, 0.36f, 0.3f, 0.1f, seg, true);
+      b.col = snow;
+      b.cylinder({0, 1.02f, 0}, 0.28f, 0.12f, 0.1f, seg, true);
+      break;
+    case ITEM_MAILBOX:  // red pillar box
+      b.col = iron;
+      b.cylinder({0, 0, 0}, 0.34f, 0.34f, 0.12f, seg, false);
+      b.col = C4(200, 22, 30);
+      b.cylinder({0, 0.12f, 0}, 0.3f, 0.3f, 1.05f, seg, false);
+      b.cylinder({0, 1.17f, 0}, 0.34f, 0.34f, 0.08f, seg, true);
+      b.sphere({0, 1.25f, 0}, V3(0.3f, 0.18f, 0.3f), seg, low ? 2 : 3);
+      if (!low) {
+        b.col = C4(20, 20, 24);
+        b.box({-0.14f, 0.92f, 0.27f}, {0.14f, 0.97f, 0.31f}, 16 | 4);
+        b.col = C4(240, 200, 70);
+        b.emi = 0.3f;
+        b.box({-0.07f, 0.68f, 0.285f}, {0.07f, 0.8f, 0.31f}, 16);
+        b.emi = 0;
+        b.col = snow;
+        b.sphere({0, 1.38f, 0}, V3(0.2f, 0.07f, 0.2f), 6, 2);
+      }
+      break;
+    case ITEM_HYDRANT:
+      b.col = C4(215, 35, 30);
+      b.cylinder({0, 0, 0}, 0.2f, 0.2f, 0.08f, seg, false);
+      b.cylinder({0, 0.08f, 0}, 0.14f, 0.14f, 0.5f, seg, false);
+      b.col = C4(240, 210, 60);
+      b.sphere({0, 0.6f, 0}, V3(0.16f, 0.14f, 0.16f), seg, 3);
+      b.col = C4(215, 35, 30);
+      b.box({-0.26f, 0.36f, -0.06f}, {0.26f, 0.46f, 0.06f}, low ? 63 : 1 | 2 | 4 | 16 | 32);
+      if (!low) b.box({-0.07f, 0.32f, 0.1f}, {0.07f, 0.46f, 0.22f}, 63);
+      break;
+    case ITEM_BENCH: {
+      b.col = iron;
+      for (float x : {-0.75f, 0.75f}) {
+        b.box({x - 0.04f, 0, -0.2f}, {x + 0.04f, 0.45f, 0.2f}, 1 | 2 | 16 | 32);
+        b.box({x - 0.04f, 0.45f, -0.26f}, {x + 0.04f, 0.95f, -0.18f}, 1 | 2 | 16 | 32);
+      }
+      b.col = C4(140, 90, 50);
+      int slats = low ? 1 : 3;
+      for (int i = 0; i < slats; i++) {
+        float z0 = -0.24f + i * 0.17f, z1 = low ? 0.24f : z0 + 0.14f;
+        b.box({-0.95f, 0.45f, z0}, {0.95f, 0.5f, z1});
+      }
+      b.box({-0.95f, 0.62f, -0.27f}, {0.95f, 0.9f, -0.21f});
+      b.col = snow;
+      b.box({-0.85f, 0.5f, -0.18f}, {0.85f, 0.56f, 0.18f}, 1 | 2 | 4 | 16 | 32);
+      break;
+    }
+    case ITEM_NEWSBOX:
+      b.col = iron;
+      b.box({-0.22f, 0, -0.2f}, {0.22f, 0.35f, 0.2f}, 1 | 2 | 16 | 32);
+      b.col = C4(40, 90, 175);
+      b.box({-0.27f, 0.35f, -0.24f}, {0.27f, 1.05f, 0.24f});
+      if (!low) {
+        b.col = C4(210, 225, 240);
+        b.emi = 0.25f;
+        b.box({-0.2f, 0.62f, 0.24f}, {0.2f, 0.92f, 0.26f}, 16);
+        b.emi = 0;
+        b.col = C4(240, 240, 240);
+        b.box({-0.25f, 0.95f, 0.24f}, {0.25f, 1.02f, 0.255f}, 16);
+      }
+      b.col = snow;
+      b.box({-0.25f, 1.05f, -0.22f}, {0.25f, 1.11f, 0.22f}, 1 | 2 | 4 | 16 | 32);
+      break;
+    case ITEM_METER:
+      b.col = C4(70, 74, 82);
+      b.box({-0.04f, 0, -0.04f}, {0.04f, 1.05f, 0.04f}, 1 | 2 | 16 | 32);
+      b.col = C4(90, 96, 108);
+      b.box({-0.13f, 1.05f, -0.1f}, {0.13f, 1.4f, 0.1f});
+      if (!low) {
+        b.col = C4(255, 60, 40);
+        b.emi = 0.8f;
+        b.box({-0.07f, 1.22f, 0.1f}, {0.07f, 1.32f, 0.115f}, 16);
+        b.emi = 0;
+        b.col = snow;
+        b.box({-0.12f, 1.4f, -0.09f}, {0.12f, 1.45f, 0.09f}, 1 | 2 | 4 | 16 | 32);
+      }
+      break;
+    default:  // ITEM_BUSSTOP sign
+      b.col = C4(120, 125, 135);
+      b.box({-0.04f, 0, -0.04f}, {0.04f, 2.6f, 0.04f}, 1 | 2 | 16 | 32);
+      b.col = C4(30, 90, 190);
+      b.emi = 0.15f;
+      b.box({-0.32f, 2.0f, -0.03f}, {0.32f, 2.6f, 0.03f});
+      b.emi = 0;
+      if (!low) {
+        b.col = C4(245, 245, 245);
+        b.emi = 0.3f;
+        b.box({-0.26f, 2.38f, 0.03f}, {0.26f, 2.5f, 0.04f}, 16);
+        b.box({-0.26f, 2.38f, -0.04f}, {0.26f, 2.5f, -0.03f}, 32);
+        b.emi = 0;
+        b.col = snow;
+        b.box({-0.33f, 2.6f, -0.04f}, {0.33f, 2.66f, 0.04f}, 1 | 2 | 4 | 16 | 32);
+      }
+      break;
+  }
+  b.xf = saved;
+}
 }  // namespace props
 
 void World::addProp(const Prop& p0) {
@@ -1619,11 +1762,13 @@ void World::rebuildProps(int) {
           if (p.type == PROP_LAMP) props::lamp(b, nullptr, p.a, p.dir, p.bow);
           else if (p.type == PROP_CANE) props::cane(b, nullptr, p.a, p.h);
           else if (p.type == PROP_TREE) props::tree(b, nullptr, p.a, p.h, p.bow, p.seed);
+          else if (p.type == PROP_ITEM) props::item(b, p.kind, p.a, p.dir, false);
           else props::fence(b, p.a, p.b);
         } else {
           if (p.type == PROP_LAMP) props::lampLow(b, p.a, p.dir, p.bow);
           else if (p.type == PROP_CANE) props::caneLow(b, p.a, p.h);
           else if (p.type == PROP_TREE) props::treeLow(b, p.a, p.h, p.bow, p.seed);
+          else if (p.type == PROP_ITEM) props::item(b, p.kind, p.a, p.dir, true);
           else props::fence(b, p.a, p.b);
         }
         p.count[lod] = (int)b.idx.size() - p.first[lod];
