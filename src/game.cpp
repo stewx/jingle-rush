@@ -20,7 +20,7 @@ const float kGravity = 30.f;
 const int kLoad = 5;               // presents per trip
 // Traffic: a pool kept within ~200 m of the sleigh (far cars are recycled to roads near you,
 // out of sight), so the streets around you stay busy without simulating the whole town.
-const int kNumCars = 64;
+const int kNumCars = 40;
 const float kCarNearLod = 50.f;  // full detail closer than this
 using namespace models;  // car types and extras
 struct CarVariant { int type; C4 paint; int extras; int weight; };

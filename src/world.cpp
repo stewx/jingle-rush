@@ -319,7 +319,7 @@ struct Gen {
   void sidewalkItems(V3 mid, V3 along, V3 out) {
     static const int weights[ITEM_COUNT] = {5, 3, 3, 3, 2, 3, 1};
     for (float t : {-20.f, -11.5f, -5.f, 5.f, 11.5f, 20.f}) {
-      if (!r.chance(0.55f)) continue;
+      if (!r.chance(0.32f)) continue;
       int total = 0, k = 0;
       for (int x : weights) total += x;
       int pick = r.irange(0, total - 1);
