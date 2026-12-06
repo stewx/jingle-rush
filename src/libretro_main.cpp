@@ -21,6 +21,8 @@
 #include <signal.h>
 #include <fcntl.h>
 #include <sys/stat.h>
+#include <pthread.h>
+#include <atomic>
 #include "libretro/libretro.h"
 #include "gfx.h"
 #include "audio.h"
@@ -211,7 +213,8 @@ RETRO_API void retro_init(void) {
   publishLog("retro_init");
 }
 
-RETRO_API void retro_deinit(void) { printf("[app] retro_deinit after %d frames\n", gFrames); publishLog("deinit"); }
+static void stopAudioThread();
+RETRO_API void retro_deinit(void) { stopAudioThread(); printf("[app] retro_deinit after %d frames\n", gFrames); publishLog("deinit"); }
 
 RETRO_API void retro_get_system_info(retro_system_info* info) {
   memset(info, 0, sizeof *info);
@@ -298,7 +301,7 @@ RETRO_API bool retro_load_game(const retro_game_info* game) {
 }
 
 RETRO_API bool retro_load_game_special(unsigned, const retro_game_info*, size_t) { return false; }
-RETRO_API void retro_unload_game(void) { printf("[app] unload\n"); publishLog("unload"); }
+RETRO_API void retro_unload_game(void) { stopAudioThread(); printf("[app] unload\n"); publishLog("unload"); }
 RETRO_API unsigned retro_get_region(void) { return RETRO_REGION_NTSC; }
 RETRO_API void retro_reset(void) {}
 RETRO_API size_t retro_serialize_size(void) { return 0; }
@@ -783,7 +786,78 @@ static void setupPipeline() {
   if (gDmaOn && !gDmaFromBottom) gfx::gQ.flipY = false;  // memory already top-down
 }
 
+// ------------------------------------------------------------------ audio thread
+// retroplayer's ALSA buffer is only 1881 samples (~43 ms) and it was fed once per video frame
+// (24-41 ms, stalls up to 66 ms), so it ran dry and crackled. A thread on another core tops it
+// up every few ms instead, independent of rendering. <stick>/xmas-taxi-audio-mainthread.txt
+// switches back to feeding from retro_run.
+static pthread_t gAudioThread;
+static bool gAudioThreadOn = false;
+static std::atomic<bool> gAudioQuit{false};
+static std::atomic<double> gLastRunMs{0};
+static std::atomic<int> gAudioCbMaxUs{0}, gAudioGaps{0};
+
+static void audioOut(int n, bool live) {  // mix n frames and hand them to the frontend
+  static float fbuf[1024 * 2];
+  static int16_t sbuf[1024 * 2];
+  if (live) audio::render(fbuf, n);
+  else memset(fbuf, 0, sizeof(float) * 2 * n);
+  for (int i = 0; i < n * 2; i++) {
+    float v = fbuf[i] * 32767.f;
+    sbuf[i] = (int16_t)(v > 32767.f ? 32767.f : v < -32768.f ? -32768.f : v);
+  }
+  if (audioBatchCb) audioBatchCb(sbuf, n);
+}
+
+static void* audioThreadMain(void*) {
+  const double rate = audio::kSampleRate, lead = 0.028 * rate;  // keep ~28 ms queued
+  double start = -1, produced = 0, lastOut = 0;
+  while (!gAudioQuit.load()) {
+    double now = nowMs();
+    if (now - gLastRunMs.load() > 250) {  // frontend menu / paused: retro_run stopped, so stop too
+      start = -1;
+      usleep(5000);
+      continue;
+    }
+    if (start < 0) { start = now; produced = 0; lastOut = now; }
+    double want = (now - start) / 1000.0 * rate + lead - produced;
+    if (want < 256) { usleep(2000); continue; }
+    int n = want > 1024 ? 1024 : (int)want;
+    if (now - lastOut > 40) gAudioGaps++;
+    double t0 = nowMs();
+    audioOut(n, gReady);
+    lastOut = nowMs();
+    int us = (int)((lastOut - t0) * 1000);
+    if (us > gAudioCbMaxUs.load()) gAudioCbMaxUs = us;
+    produced += n;
+    if (produced > 1e9) { start = now; produced = lead; }  // (never in practice)
+  }
+  return nullptr;
+}
+
+static void startAudioThread() {
+  std::string st = findStick();
+  struct stat sb;
+  if (!st.empty() && stat((st + "/xmas-taxi-audio-mainthread.txt").c_str(), &sb) == 0) {
+    printf("[audio] feeding from the game thread (xmas-taxi-audio-mainthread.txt)\n");
+    return;
+  }
+  gAudioQuit = false;
+  gAudioThreadOn = pthread_create(&gAudioThread, nullptr, audioThreadMain, nullptr) == 0;
+  printf("[audio] own thread %s\n", gAudioThreadOn ? "started" : "FAILED, feeding from the game thread");
+}
+
+static void stopAudioThread() {
+  if (!gAudioThreadOn) return;
+  gAudioQuit = true;
+  pthread_join(gAudioThread, nullptr);
+  gAudioThreadOn = false;
+}
+
 RETRO_API void retro_run(void) {
+  gLastRunMs = nowMs();
+  static bool audioStarted = false;
+  if (!audioStarted) { audioStarted = true; startAudioThread(); }
   Input in = readInput();
   // real elapsed time drives the game, so it plays at the right speed at any frame rate
   static double last = 0;
@@ -830,6 +904,8 @@ RETRO_API void retro_run(void) {
     if (++tN == 120) {
       printf("[perf] %.1f fps | game+submit %.1f ms, gpu wait+readback %.1f ms | %dx%d %s glows=%d dd=%.0f pipelined=%d dma=%d\n", 1000.0 * tN / tWall,
              tGame / tN, tRead / tN, gRW, gRH, gfx::gQ.cheapShaders ? "cheap" : "full", (int)gfx::gQ.glows, gfx::gQ.drawDist, (int)gUseFbo, (int)gDmaOn);
+      if (gAudioThreadOn) printf("[audio] thread: longest frontend call %.1f ms, gaps >40 ms %d\n", gAudioCbMaxUs.load() / 1000.0, gAudioGaps.load());
+      gAudioCbMaxUs = 0; gAudioGaps = 0;
       tN = 0; tGame = tRead = tWall = 0;
     }
   } else {
@@ -837,21 +913,17 @@ RETRO_API void retro_run(void) {
     videoCb(blank.data(), 320, 180, 320 * 4);
   }
 
-  // audio: as many samples as real time has passed (735 per frame at 60 fps)
-  static double owed = 0;
-  owed += elapsed * audio::kSampleRate;
-  int n = (int)owed;
-  if (n > 4096) n = 4096;
-  owed -= n;
-  static float fbuf[4096 * 2];
-  static int16_t sbuf[4096 * 2];
-  if (gReady) audio::render(fbuf, n);
-  else memset(fbuf, 0, sizeof(float) * 2 * n);
-  for (int i = 0; i < n * 2; i++) {
-    float v = fbuf[i] * 32767.f;
-    sbuf[i] = (int16_t)(v > 32767.f ? 32767.f : v < -32768.f ? -32768.f : v);
+  // audio (fallback when the audio thread is off): as many samples as real time has passed
+  if (!gAudioThreadOn) {
+    static double owed = 0;
+    owed += elapsed * audio::kSampleRate;
+    while (owed >= 1) {
+      int n = owed > 1024 ? 1024 : (int)owed;
+      audioOut(n, gReady);
+      owed -= n;
+      if (owed > 4096) owed = 0;
+    }
   }
-  if (audioBatchCb && n > 0) audioBatchCb(sbuf, n);
 
   gFrames++;
   if (gFrames == 60 || gFrames == 600 || gFrames % 3600 == 0) publishLog(gFrames == 60 ? "1s" : gFrames == 600 ? "10s" : "minute");

@@ -3,10 +3,13 @@
 #ifdef XT_LIBRETRO
 #include <cstdint>
 #include <cstring>
+#include <mutex>
 typedef uint8_t Uint8;
 typedef uint32_t SDL_AudioDeviceID;
-#define SDL_LockAudioDevice(d) ((void)(d))
-#define SDL_UnlockAudioDevice(d) ((void)(d))
+// the cabinet mixes on an audio thread (libretro_main.cpp), the game changes voices on its own
+static std::mutex sMixLock;
+#define SDL_LockAudioDevice(d) sMixLock.lock()
+#define SDL_UnlockAudioDevice(d) sMixLock.unlock()
 #else
 #include <SDL2/SDL.h>
 #endif
@@ -209,7 +212,9 @@ static void callback(void*, Uint8* stream, int len) {
 }
 
 void render(float* out, int frames) {  // pull mode (libretro): interleaved stereo
+  SDL_LockAudioDevice(sDev);
   callback(nullptr, (Uint8*)out, frames * (int)sizeof(float) * 2);
+  SDL_UnlockAudioDevice(sDev);
 }
 
 #ifdef XT_LIBRETRO

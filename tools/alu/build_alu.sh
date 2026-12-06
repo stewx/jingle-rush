@@ -10,7 +10,7 @@ CXX=aarch64-linux-gnu-g++
 SRC="src/libretro_main.cpp src/game.cpp src/gfx.cpp src/ui.cpp src/audio.cpp src/world.cpp src/models.cpp src/gl_dyn.cpp src/egl_fb.cpp"
 $CXX -std=c++17 -O2 -g -funwind-tables -include tools/alu/glibc_compat.h -mcpu=cortex-a53 -fPIC -shared -DXT_LIBRETRO -DXT_GL_DYNAMIC -Isrc -I/opt/sdl2/include \
   $SRC -o "$OUT/xmas_taxi_libretro.so" \
-  -static-libstdc++ -static-libgcc -ldl -Wl,--no-undefined -Wl,--gc-sections \
+  -static-libstdc++ -static-libgcc -ldl -lpthread -Wl,--no-undefined -Wl,--gc-sections \
   -Wl,--version-script=tools/alu/libretro.map
 cp "$OUT/xmas_taxi_libretro.so" "$OUT/xmas_taxi_libretro.debug.so"  # unstripped, for reading crash addresses
 aarch64-linux-gnu-strip "$OUT/xmas_taxi_libretro.so"
