@@ -22,7 +22,11 @@ static SDL_GameController* gPad = nullptr;
 static SDL_Joystick* gJoy = nullptr;
 static bool gRunning = true;
 static bool gEglFb = false;  // cabinet: rendering through our own framebuffer EGL instead of SDL
-static Uint64 gLast = 0;
+static bool gBootDone = false;
+static int gBootFrames = 0;
+static float gBootProg = 0.05f;
+static const char* gBootLabel = "LOADING THE SLEIGH...";
+static Uint64 gLast = 0, gBootT0 = 0;
 static int gW = 1280, gH = 720;
 static bool gPrevStart = false, gPrevPause = false;
 static bool gKeyStart = false, gKeyPause = false, gKeyDebug = false, gKeyWarp = false, gKeyTour = false;
@@ -213,7 +217,22 @@ static void frame() {
   float dt = (float)((now - gLast) / (double)SDL_GetPerformanceFrequency());
   gLast = now;
   Input in = pollInput();
-  gameFrame(dt, in, gW, gH);
+  if (!gBootDone) {
+    float t = (float)((now - gBootT0) / (double)SDL_GetPerformanceFrequency());
+    if (gBootFrames > 0 && gameBootStep(&gBootProg, &gBootLabel)) {
+      gBootDone = true;
+#ifdef __EMSCRIPTEN__
+      if (EM_ASM_INT({ return location.search.indexOf('autopilot') >= 0 ? 1 : 0; })) gameSetAutopilot(true);
+      if (EM_ASM_INT({ return location.search.indexOf('carcam') >= 0 ? 1 : 0; })) setenv("XT_DEBUG_CAM", "car", 1);
+      if (EM_ASM_INT({ return location.search.indexOf('cheap') >= 0 ? 1 : 0; })) { gfx::gQ.cheapShaders = true; gfx::applyQuality(); }
+#endif
+      gLast = SDL_GetPerformanceCounter();
+    }
+    gameDrawLoading(gW, gH, gBootProg, gBootLabel, t);
+    gBootFrames++;
+  } else {
+    gameFrame(dt, in, gW, gH);
+  }
 #ifdef XT_GL_DYNAMIC
   if (gEglFb) { eglFbSwap(); return; }
 #endif
@@ -327,13 +346,9 @@ int main(int, char**) {
 
   openPads();
   audio::init();
-  gameInit();
-  gLast = SDL_GetPerformanceCounter();
+  gameBootStart();
+  gBootT0 = gLast = SDL_GetPerformanceCounter();
 #ifdef __EMSCRIPTEN__
-  if (EM_ASM_INT({ return location.search.indexOf('autopilot') >= 0 ? 1 : 0; })) gameSetAutopilot(true);
-  if (EM_ASM_INT({ return location.search.indexOf('carcam') >= 0 ? 1 : 0; })) setenv("XT_DEBUG_CAM", "car", 1);
-  // ?cheap: the cabinet's shader set (per-vertex lighting, simple water), to preview it on a PC
-  if (EM_ASM_INT({ return location.search.indexOf('cheap') >= 0 ? 1 : 0; })) { gfx::gQ.cheapShaders = true; gfx::applyQuality(); }
   EM_ASM({ if (typeof onGameReady === 'function') onGameReady(); });
   emscripten_set_main_loop(frame, 0, 1);
 #else

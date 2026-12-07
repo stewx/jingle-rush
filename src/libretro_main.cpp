@@ -23,6 +23,7 @@
 #include <sys/stat.h>
 #include <pthread.h>
 #include <atomic>
+#include <mutex>
 #include "libretro/libretro.h"
 #include "gfx.h"
 #include "audio.h"
@@ -37,7 +38,11 @@ static retro_input_state_t inputStateCb;
 static retro_hw_render_callback hw;
 static bool gHw = false;       // frontend gave us a GLES2 context
 static bool gSoft = false;     // our own pbuffer + glReadPixels
-static bool gReady = false;    // game initialized
+static bool gBootStarted = false;  // EGL + GL + shaders + UI ready (can render loading screen)
+static bool gReady = false;    // game initialized (world + models + benchmark done)
+static int gBootFrames = 0;
+static float gBootProg = 0.05f;
+static const char* gBootLabel = "LOADING THE SLEIGH...";
 static int gW = 960, gH = 540;  // render size (Mali-450: keep the fill rate sane)
 static std::vector<uint32_t> gPixels;
 static bool g565 = false;  // frames go out as RGB565
@@ -72,7 +77,7 @@ static void publishLog(const char* why) {
     if (p == gLogPath) continue;
     if (FILE* f = fopen(p.c_str(), "wb")) { fwrite(data.data(), 1, data.size(), f); fclose(f); }
   }
-  sync();
+  if (!strcmp(why, "crash") || !strcmp(why, "deinit") || !strcmp(why, "unload")) sync();
 }
 
 static const char* gStage = "start";
@@ -86,7 +91,6 @@ static void stage(const char* s) {
   gStage = s;
   printf("[stage] %s (%.1f s)\n", s, bootSec());
   fflush(stdout);
-  fsync(fileno(stdout));
 }
 
 static int gLanFd = -1;  // log socket to the dev PC, when started by the LAN loader
@@ -190,11 +194,13 @@ static void initGame(void* (*getProc)(const char*)) {
   printf("[gl] extensions: %s\n", ext ? ext : "?");
   stage("audio init");
   audio::init();
-  stage("gameInit (world, models, shaders)");
-  gameInit();
-  gReady = true;
-  printf("[app] game initialized (%s)\n", gHw ? "hardware context" : "software readback");
-  publishLog("init");
+  stage("gameBootStart (shaders, ui)");
+  gameBootStart();
+  gBootStarted = true;
+  gBootFrames = 0;
+  gBootProg = 0.05f;
+  gBootLabel = "LOADING THE SLEIGH...";
+  printf("[app] boot started (%s)\n", gHw ? "hardware context" : "software readback");
 }
 
 static void runBenchmark();
@@ -226,7 +232,6 @@ RETRO_API void retro_init(void) {
   const char* dir = nullptr;
   if (envCb && envCb(RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY, &dir) && dir && dir[0]) gSaveDir = dir;
   printf("[app] retro_init, save dir '%s'\n", gSaveDir.c_str());
-  publishLog("retro_init");
 }
 
 static void stopAudioThread();
@@ -308,13 +313,11 @@ RETRO_API bool retro_load_game(const retro_game_info* game) {
       gfx::gQ.tex16 = !getenv("XT_TEX32");  // 16-bit textures: half the texture bandwidth
       gfx::gQ.cheapShaders = true;
       initGame(eglFbProc);
-      if (gReady) { stage("framebuffers"); setupPipeline(); stage("benchmark"); runBenchmark(); }
-      stage("running");
+      if (gBootStarted) { stage("framebuffers"); setupPipeline(); stage("loading screen"); }
     } else {
       printf("[app] FATAL: no hardware context and no EGL pbuffer\n");
     }
   }
-  publishLog("load_game");
   return true;  // keep running even if video failed: the log is what matters then
 }
 
@@ -637,7 +640,6 @@ static void runBenchmark() {
   // the full sweep (and the pass profile) only with xmas-taxi-profile.txt on the stick:
   // normally stop at the first, sharpest setting that fits the budget
   const bool sweep = profileWanted();
-  gBenchTouch = true;  // zero-copy path: include the frontend-style read in the timing
   // sharpest first. 4x AA at a resolution usually looks better than the next size up without it
   static const BenchCfg cfgs[] = {
     {"960x540 4xAA, glows, far",  960, 540, true, true,  36, 200, 700, true},
@@ -654,6 +656,25 @@ static void runBenchmark() {
     {"400x225 no glows, near",    400, 225, true, false, 12, 120, 300},
   };
   int N = sizeof cfgs / sizeof cfgs[0];
+  // Cache the chosen preset per GPU + pipeline flags so repeat boots skip the benchmark completely
+  const char* glRend = (const char*)glGetString(GL_RENDERER);
+  std::string benchKey = std::string(glRend ? glRend : "?") + "|dma=" + (gDmaOn ? "1" : "0") +
+                         "|aa=" + (gMsaaOk ? "1" : "0") + "|565=" + (g565 ? "1" : "0");
+  std::string benchCache = gLogPath.substr(0, gLogPath.rfind('/')) + "/xmas-taxi-bench.txt";
+  if (!sweep && !getenv("XT_BENCH")) {
+    if (FILE* f = fopen(benchCache.c_str(), "r")) {
+      int cachedPick = -1;
+      char keyBuf[256] = {0};
+      if (fscanf(f, "%d %255[^\n]", &cachedPick, keyBuf) == 2 && cachedPick >= 0 && cachedPick < N && benchKey == keyBuf) {
+        fclose(f);
+        applyCfg(cfgs[cachedPick]);
+        printf("[bench] cached '%s' at %.1f s (set XT_BENCH=1 to re-run)\n", cfgs[cachedPick].name, bootSec());
+        return;
+      }
+      fclose(f);
+    }
+  }
+  gBenchTouch = true;  // zero-copy path: include the frontend-style read in the timing
   const double budgetMs = 31.0;  // ~30 fps
   Input idle;
   double wall[32];
@@ -664,30 +685,34 @@ static void runBenchmark() {
     applyCfg(cfgs[i]);
     int w, h;
     double g, r;
-    for (int f = 0; f < 3; f++) renderFrame(1.f / 60.f, idle, &w, &h, &g, &r);  // warm-up: first use + fill the pipeline
-    const int frames = 8;
+    const int warm = sweep ? 3 : 2;
+    const int frames = sweep ? 8 : 4;
+    for (int f = 0; f < warm; f++) renderFrame(1.f / 60.f, idle, &w, &h, &g, &r);  // warm-up: first use + fill the pipeline
     double t0 = nowMs();
     for (int f = 0; f < frames; f++) renderFrame(1.f / 60.f, idle, &w, &h, &g, &r);
     wall[i] = (nowMs() - t0) / frames;
-    // diagnostic: the same work without overlap, to see where the time goes
+    // diagnostic: the same work without overlap (only when profiling; saves ~2 slow frames/preset on cold boot)
     double cpu = 0, gpu = 0, rd = 0;
-    const int split = 2;
-    for (int f = 0; f < split; f++) {
-      eglMakeCurrentAgain();
-      if (gUseFbo) glBindFramebuffer(GL_FRAMEBUFFER, gMsaa ? gMsFbo[gCur] : gFbo[gCur]);
-      resetState();
-      glFinish();
-      double a = nowMs();
-      gameFrame(1.f / 60.f, idle, gRW, gRH);
-      double b = nowMs();
-      glFinish();
-      double c = nowMs();
-      readBuffer(gRW, gRH);
-      double d = nowMs();
-      cpu += b - a; gpu += c - b; rd += d - c;
+    if (sweep) {
+      const int split = 2;
+      for (int f = 0; f < split; f++) {
+        eglMakeCurrentAgain();
+        if (gUseFbo) glBindFramebuffer(GL_FRAMEBUFFER, gMsaa ? gMsFbo[gCur] : gFbo[gCur]);
+        resetState();
+        glFinish();
+        double a = nowMs();
+        gameFrame(1.f / 60.f, idle, gRW, gRH);
+        double b = nowMs();
+        glFinish();
+        double c = nowMs();
+        readBuffer(gRW, gRH);
+        double d = nowMs();
+        cpu += b - a; gpu += c - b; rd += d - c;
+      }
+      cpu /= split; gpu /= split; rd /= split;
     }
     printf("[bench] %-27s %6.1f ms %6.1f fps | split (no overlap): %5.1f %5.1f %5.1f | %d %dk\n", cfgs[i].name, wall[i], 1000.0 / wall[i],
-           cpu / split, gpu / split, rd / split, gStats.draws, gStats.tris / 1000);
+           cpu, gpu, rd, gStats.draws, gStats.tris / 1000);
     fflush(stdout);
     if (!sweep && wall[i] <= budgetMs) { N = i + 1; break; }
   }
@@ -700,9 +725,9 @@ static void runBenchmark() {
     if (gFence[i]) { eglFenceWait(gFence[i]); gFence[i] = nullptr; }
   }
   gBenchTouch = false;
+  if (FILE* f = fopen(benchCache.c_str(), "w")) { fprintf(f, "%d %s\n", pick, benchKey.c_str()); fclose(f); }
   printf("[bench] chose '%s' (%.1f ms) at %.1f s\n", cfgs[pick].name, wall[pick], bootSec());
-  if (sweep) profilePasses();
-  publishLog("benchmark");
+  if (sweep) { profilePasses(); publishLog("benchmark"); }
 }
 
 // Try the zero-copy path: two dma-buf colour buffers as render targets. Kept only if a test
@@ -900,6 +925,134 @@ static void* audioThreadMain(void*) {
   return nullptr;
 }
 
+// ------------------------------------------------------------------ ALSA monitor (diagnostics)
+// Watches retroplayer's playback stream through /proc/asound/cardN/pcmNp/sub0/status every ~1 ms:
+// how full the DAC buffer gets, underruns, the real DAC rate, and *when* retroplayer writes to
+// ALSA (during our retro_run, between calls, and the longest pause between writes). If writes
+// only happen between retro_run calls, a frame longer than the ~43 ms buffer always underruns
+// no matter how we feed audio_batch_cb.
+static std::atomic<bool> gInRun{false};
+static pthread_t gAlsaMonThread;
+static bool gAlsaMonOn = false;
+static std::string gAlsaStatusPath;
+static int gAlsaBufFrames = 0;
+struct AlsaWin {
+  int polls = 0, xrunPolls = 0, xruns = 0, lowPolls = 0;
+  long minDelay = 1 << 30, maxDelay = 0;
+  long wroteInRun = 0, wroteOutRun = 0;
+  double maxWriteGapMs = 0, hwFrames = 0, hwMs = 0;
+};
+static std::mutex gAlsaWinLock;
+static AlsaWin gAlsaWin;
+
+static bool readAlsaStatus(char* st, size_t stN, long* delay, long* avail, long* hw, long* appl) {
+  int fd = open(gAlsaStatusPath.c_str(), O_RDONLY);
+  if (fd < 0) return false;
+  char buf[1024];
+  int n = (int)read(fd, buf, sizeof(buf) - 1);
+  close(fd);
+  if (n <= 0) return false;
+  buf[n] = 0;
+  *delay = *avail = *hw = *appl = -1;
+  st[0] = 0;
+  for (char* l = buf; l && *l; ) {
+    char* nl = strchr(l, '\n');
+    if (nl) *nl = 0;
+    char key[32];
+    char val[64];
+    if (sscanf(l, " %31[^: ] : %63s", key, val) == 2) {
+      if (!strcmp(key, "state")) snprintf(st, stN, "%s", val);
+      else if (!strcmp(key, "delay")) *delay = atol(val);
+      else if (!strcmp(key, "avail")) *avail = atol(val);
+      else if (!strcmp(key, "hw_ptr")) *hw = atol(val);
+      else if (!strcmp(key, "appl_ptr")) *appl = atol(val);
+    }
+    l = nl ? nl + 1 : nullptr;
+  }
+  return st[0] != 0;
+}
+
+static void* alsaMonMain(void*) {
+  long lastAppl = -1, lastHw = -1;
+  double lastWrite = nowMs(), lastHwT = 0;
+  bool wasRunning = false;
+  while (!gAudioQuit.load()) {
+    char st[32];
+    long delay, avail, hw, appl;
+    double t = nowMs();
+    if (!readAlsaStatus(st, sizeof st, &delay, &avail, &hw, &appl)) { usleep(1000); continue; }
+    const bool running = !strcmp(st, "RUNNING"), xrun = !strcmp(st, "XRUN");
+    {
+      std::lock_guard<std::mutex> lk(gAlsaWinLock);
+      AlsaWin& w = gAlsaWin;
+      w.polls++;
+      if (xrun) w.xrunPolls++;
+      if (wasRunning && !running) w.xruns++;  // XRUN, or already re-prepared by retroplayer
+      if (running && delay >= 0) {
+        w.minDelay = std::min(w.minDelay, delay);
+        w.maxDelay = std::max(w.maxDelay, delay);
+        if (delay < 441) w.lowPolls++;  // under 10 ms left in the DAC
+      }
+      if (appl >= 0 && lastAppl >= 0 && appl != lastAppl) {
+        long d = appl - lastAppl;
+        if (d > 0 && d < 1 << 20) (gInRun.load() ? w.wroteInRun : w.wroteOutRun) += d;
+        w.maxWriteGapMs = std::max(w.maxWriteGapMs, t - lastWrite);
+        lastWrite = t;
+      }
+      if (running && hw >= 0 && lastHw >= 0 && hw > lastHw && hw - lastHw < 1 << 20) {
+        w.hwFrames += hw - lastHw;
+        w.hwMs += t - lastHwT;
+      }
+    }
+    wasRunning = running;
+    lastAppl = appl;
+    lastHw = running ? hw : -1;
+    lastHwT = t;
+    usleep(1000);
+  }
+  return nullptr;
+}
+
+static void startAlsaMonitor() {
+  // find the playback substream retroplayer has open
+  char path[128];
+  for (int c = 0; c < 4 && gAlsaStatusPath.empty(); c++)
+    for (int d = 0; d < 8 && gAlsaStatusPath.empty(); d++) {
+      snprintf(path, sizeof path, "/proc/asound/card%d/pcm%dp/sub0/status", c, d);
+      FILE* f = fopen(path, "r");
+      if (!f) continue;
+      char line[128] = {0};
+      if (fgets(line, sizeof line, f) && strstr(line, "state:")) gAlsaStatusPath = path;  // "closed" when not open
+      fclose(f);
+      if (!gAlsaStatusPath.empty()) {
+        snprintf(path, sizeof path, "/proc/asound/card%d/pcm%dp/sub0/hw_params", c, d);
+        if (FILE* h = fopen(path, "r")) {
+          char l[128];
+          printf("[alsa] %s\n", path);
+          while (fgets(l, sizeof l, h)) {
+            printf("[alsa]   %s", l);
+            sscanf(l, "buffer_size: %d", &gAlsaBufFrames);
+          }
+          fclose(h);
+        }
+      }
+    }
+  if (gAlsaStatusPath.empty()) { printf("[alsa] no running playback stream found in /proc/asound\n"); return; }
+  gAlsaMonOn = pthread_create(&gAlsaMonThread, nullptr, alsaMonMain, nullptr) == 0;
+  printf("[alsa] monitoring %s (buffer %d frames): %s\n", gAlsaStatusPath.c_str(), gAlsaBufFrames, gAlsaMonOn ? "on" : "FAILED");
+}
+
+static void logAlsaWindow() {
+  if (!gAlsaMonOn) return;
+  AlsaWin w;
+  { std::lock_guard<std::mutex> lk(gAlsaWinLock); w = gAlsaWin; gAlsaWin = AlsaWin(); }
+  long wrote = w.wroteInRun + w.wroteOutRun;
+  printf("[alsa] underruns %d (xrun polls %d/%d), DAC fill min %ld max %ld frames, <10ms left %d polls, "
+         "written %ld (%.0f%% during retro_run), longest write gap %.1f ms, DAC rate %.1f Hz\n",
+         w.xruns, w.xrunPolls, w.polls, w.minDelay == 1 << 30 ? -1 : w.minDelay, w.maxDelay, w.lowPolls, wrote,
+         wrote ? 100.0 * w.wroteInRun / wrote : 0.0, w.maxWriteGapMs, w.hwMs > 0 ? w.hwFrames * 1000.0 / w.hwMs : 0.0);
+}
+
 static void registerAudioCallback() {
   std::string st = findStick();
   struct stat sb;
@@ -923,13 +1076,16 @@ static void startAudioThread() {
 }
 
 static void stopAudioThread() {
-  if (!gAudioThreadOn) return;
   gAudioQuit = true;
+  if (gAlsaMonOn) { pthread_join(gAlsaMonThread, nullptr); gAlsaMonOn = false; }
+  if (!gAudioThreadOn) return;
   pthread_join(gAudioThread, nullptr);
   gAudioThreadOn = false;
 }
 
 RETRO_API void retro_run(void) {
+  gInRun = true;
+  struct RunFlag { ~RunFlag() { gInRun = false; } } runFlag;
   gLastRunMs = nowMs();
   static bool audioStarted = false;
   static double firstRun = 0;
@@ -941,6 +1097,7 @@ RETRO_API void retro_run(void) {
   if (!audioStarted && (!gAudioCbMode || gAudioCbCalls.load() > 0 || nowMs() - firstRun > 1500)) {
     audioStarted = true;
     startAudioThread();
+    startAlsaMonitor();
   }
   Input in = readInput();
   // real elapsed time drives the game, so it plays at the right speed at any frame rate
@@ -954,6 +1111,59 @@ RETRO_API void retro_run(void) {
   const float dt = (float)elapsed;
 
   static std::vector<uint32_t> blank(320 * 180, 0x400000);  // dark red in XRGB8888; dark-ish in RGB565 too
+  if (gBootStarted && !gReady) {
+    // Present the live loading screen immediately on frame 0, then step through world/model
+    // creation one chunk per frame so the cabinet never sits on a black screen.
+    static bool worldDone = false;
+    auto presentLoading = [&](float prog, const char* lbl) {
+      const int lw = std::min(640, gUseFbo ? kFboW : gW);
+      const int lh = std::min(360, gUseFbo ? kFboH : gH);
+      if (gHw) {
+        glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)hw.get_current_framebuffer());
+        resetState();
+        gameDrawLoading(lw, lh, prog, lbl, (float)bootSec());
+        videoCb(RETRO_HW_FRAME_BUFFER_VALID, lw, lh, 0);
+        return;
+      }
+      eglMakeCurrentAgain();
+      if (gUseFbo && gDmaOn) {
+        glBindFramebuffer(GL_FRAMEBUFFER, gDmaFbo[0]);
+        resetState();
+        gameDrawLoading(lw, lh, prog, lbl, (float)bootSec());
+        glFinish();
+        eglDmaSync(gDma[0], true);
+        const unsigned char* px = gDma[0].map + (gDmaFromBottom ? 0 : (size_t)(kFboH - lh) * gDma[0].stride);
+        videoCb(px, lw, lh, gDma[0].stride);
+        eglDmaSync(gDma[0], false);
+      } else {
+        if (gUseFbo) glBindFramebuffer(GL_FRAMEBUFFER, gFbo[0]);
+        resetState();
+        gameDrawLoading(lw, lh, prog, lbl, (float)bootSec());
+        glFinish();
+        const void* px = readBuffer(lw, lh);
+        videoCb(px, lw, lh, (size_t)lw * (g565 ? 2 : 4));
+      }
+    };
+    if (gBootFrames == 0) {
+      presentLoading(gBootProg, gBootLabel);
+    } else if (!worldDone) {
+      if (gameBootStep(&gBootProg, &gBootLabel)) {
+        worldDone = true;
+        gBootProg = 0.96f;
+        gBootLabel = "TUNING GRAPHICS...";
+      }
+      presentLoading(gBootProg, gBootLabel);
+    } else {
+      stage("benchmark");
+      if (!gHw) runBenchmark();
+      stage("running");
+      gReady = true;
+      publishLog("load_game");
+      presentLoading(1.0f, "READY TO RIDE!");
+    }
+    gBootFrames++;
+    return;
+  }
   if (gReady && gHw) {
     glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)hw.get_current_framebuffer());
     resetState();
@@ -988,6 +1198,7 @@ RETRO_API void retro_run(void) {
              gAudioCbMode ? "frontend pulls" : gAudioThreadOn ? "thread" : "game thread", gAudioOffered.load(), gAudioAccepted.load(),
              gAudioAccepted.load() / (double)audio::kSampleRate, tWall / 1000.0, gAudioBackpressure ? ", backpressure" : "",
              gAudioCbMaxUs.load() / 1000.0, gAudioGaps.load(), gAudioCbCalls.load());
+      logAlsaWindow();
       gAudioCbMaxUs = 0; gAudioGaps = 0; gAudioOffered = 0; gAudioAccepted = 0; gAudioCbCalls = 0;
       tN = 0; tGame = tRead = tWall = 0;
     }

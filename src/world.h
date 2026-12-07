@@ -114,6 +114,8 @@ struct World {
   int nearestEdge(V3 p, float* distOut = nullptr) const;
 
   void generate(uint32_t seed);
+  void generateStart(uint32_t seed);
+  bool generateStep(float* progress, const char** label);  // incremental generation for loading screen
   float groundHeight(float x, float z) const;  // terrain + curbs, ramps, bridges
   // Rolling hills the whole (flat-built) town is bent onto: flat along the river valley and
   // around ponds and the workshop, mountains rising beyond the forest ring.
@@ -144,7 +146,10 @@ struct World {
   static const int kTerrainN = 256;
   std::vector<float> terrainLut;  // bilinear-interpolated heightfield over [gridOrigin, gridOrigin + kGrid*gridCell]
   float terrainExact(float x, float z) const;
+  void terrainAndSlope(float x, float z, float& h, float& hx, float& hz) const;
+  bool terrainLutReady = false;
   bool groundGridReady = false;
+  void buildTerrainLut();
   void buildGrid();
 };
 

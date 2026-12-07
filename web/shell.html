@@ -7,12 +7,18 @@
 <style>
   html, body { margin: 0; height: 100%; background: #070b22; overflow: hidden; }
   #canvas { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block; outline: none; }
-  #loading { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
-    color: #ffd84a; font: bold 28px system-ui, sans-serif; letter-spacing: 2px; }
+  #loading { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px;
+    background: linear-gradient(180deg, #060a20 0%, #12224e 68%, #22386c 100%);
+    color: #ffd84a; font: bold 26px system-ui, sans-serif; letter-spacing: 2px; text-shadow: 0 3px 10px rgba(0,0,0,0.7); }
+  #loading .title { font-size: 56px; color: #ffe878; letter-spacing: 4px; }
+  #loading .sub { font-size: 16px; color: #b8dcff; letter-spacing: 3px; font-weight: 600; }
 </style>
 </head>
 <body>
-<div id="loading">LOADING THE SLEIGH...</div>
+<div id="loading">
+  <div class="title">JINGLE RUSH</div>
+  <div class="sub">LOADING THE SLEIGH...</div>
+</div>
 <canvas id="canvas" tabindex="0" oncontextmenu="event.preventDefault()"></canvas>
 <script>
   function onGameReady() { document.getElementById('loading').style.display = 'none'; document.getElementById('canvas').focus(); }

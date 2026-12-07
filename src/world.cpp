@@ -1487,40 +1487,37 @@ struct Gen {
     }
   }
 
-  void run() {
+  void runInit() {
     float mn = minCoord() - 40, size = (maxCoord() - minCoord()) + 80;
     lm.init(mn, mn, size);
     w.lmOrigin = V2(mn, mn);
     w.lmInvSize = V2(1.f / size, 1.f / size);
+  }
 
-    long t0 = gfx::gWarpStats.tris;
-    roads();
-    long tRoads = gfx::gWarpStats.tris - t0;
-    t0 = gfx::gWarpStats.tris;
-    river();
-    long tRiver = gfx::gWarpStats.tris - t0;
-    std::map<char, std::pair<long, int>> perKind;
-    for (int bz = 0; bz < kBlocks; bz++)
-      for (int bx = 0; bx < kBlocks; bx++) {
-        long tb = gfx::gWarpStats.tris;
-        struct Acc { std::map<char, std::pair<long, int>>& m; char k; long t; ~Acc() { auto& e = m[k]; e.first += gfx::gWarpStats.tris - t; e.second++; } };
-        Acc acc{perKind, w.block[bx][bz], tb};
-        resetXf();
-        switch (w.block[bx][bz]) {
-          case BK_DOWNTOWN: downtown(bx, bz, w.spots); break;
-          case BK_HOMES: homes(bx, bz, w.spots); break;
-          case BK_PLAZA: plaza(bx, bz); break;
-          case BK_WORKSHOP: workshop(bx, bz); break;
-          case BK_PARK: park(bx, bz); break;
-          case BK_POND: pondPark(bx, bz); break;
-          case BK_MARKET: market(bx, bz); break;
-          case BK_CHURCH: church(bx, bz, w.spots); break;
-          case BK_TREEFARM: treeFarm(bx, bz); break;
-          default: break;  // the river is built above
-        }
-        flush();  // one set of meshes per block => cheap frustum culling
+  void runRow(int bz, std::map<char, std::pair<long, int>>& perKind) {
+    for (int bx = 0; bx < kBlocks; bx++) {
+      long tb = gfx::gWarpStats.tris;
+      struct Acc { std::map<char, std::pair<long, int>>& m; char k; long t; ~Acc() { auto& e = m[k]; e.first += gfx::gWarpStats.tris - t; e.second++; } };
+      Acc acc{perKind, w.block[bx][bz], tb};
+      resetXf();
+      switch (w.block[bx][bz]) {
+        case BK_DOWNTOWN: downtown(bx, bz, w.spots); break;
+        case BK_HOMES: homes(bx, bz, w.spots); break;
+        case BK_PLAZA: plaza(bx, bz); break;
+        case BK_WORKSHOP: workshop(bx, bz); break;
+        case BK_PARK: park(bx, bz); break;
+        case BK_POND: pondPark(bx, bz); break;
+        case BK_MARKET: market(bx, bz); break;
+        case BK_CHURCH: church(bx, bz, w.spots); break;
+        case BK_TREEFARM: treeFarm(bx, bz); break;
+        default: break;  // the river is built above
       }
-    t0 = gfx::gWarpStats.tris;
+      flush();  // one set of meshes per block => cheap frustum culling
+    }
+  }
+
+  void runFinish(long tRoads, long tRiver, const std::map<char, std::pair<long, int>>& perKind) {
+    long t0 = gfx::gWarpStats.tris;
     outskirts();
     printf("[world] tris: roads %ld, river %ld, outskirts %ld |", tRoads, tRiver, gfx::gWarpStats.tris - t0);
     for (auto& kv : perKind) printf(" %c x%d: %ld (%ld each)", kv.first, kv.second.second, kv.second.first, kv.second.first / kv.second.second);
@@ -1541,6 +1538,17 @@ struct Gen {
   }
 };
 
+struct WorldGenCtx {
+  Gen* gen = nullptr;
+  gfx::MeshWarp warp, propWarp;
+  std::map<char, std::pair<long, int>> perKind;
+  long tRoads = 0, tRiver = 0;
+  double tg0 = 0, tg = 0;
+  int step = 0;
+  void clear() { delete gen; gen = nullptr; perKind.clear(); step = 0; }
+};
+static WorldGenCtx sGenCtx;
+
 }  // namespace
 
 static float townHills(float x, float z);
@@ -1550,13 +1558,32 @@ static double bootClock() {
   return duration<double>(steady_clock::now().time_since_epoch()).count();
 }
 
-void World::generate(uint32_t seed) {
-  double tg0 = bootClock(), tg = tg0;
-  auto lap = [&](const char* what) {
-    double t = bootClock();
-    printf("[boot] %-22s %5.2f s\n", what, t - tg);
-    tg = t;
-  };
+static void worldWarpBatch(Vtx* verts, size_t count, void* user) {
+  const World* w = (const World*)user;
+  for (size_t i = 0; i < count; i++) {
+    Vtx& v = verts[i];
+    if (std::abs((int)v.ny) > 1) {
+      float h, hx, hz;
+      w->terrainAndSlope(v.x, v.z, h, hx, hz);
+      float nx = v.nx * (1.f / 127.f), ny = v.ny * (1.f / 127.f), nz = v.nz * (1.f / 127.f);
+      nx -= hx * ny; nz -= hz * ny;
+      float L = std::sqrt(nx * nx + ny * ny + nz * nz);
+      if (L > 1e-4f) {
+        float invL = 127.f / L;
+        v.nx = (int8_t)std::lround(nx * invL);
+        v.ny = (int8_t)std::lround(ny * invL);
+        v.nz = (int8_t)std::lround(nz * invL);
+      }
+      v.y += h;
+    } else {
+      v.y += w->terrain(v.x, v.z);
+    }
+  }
+}
+
+void World::generateStart(uint32_t seed) {
+  sGenCtx.clear();
+  sGenCtx.tg0 = sGenCtx.tg = bootClock();
   // ---- parse the town map
   for (int j = 0; j <= kBlocks; j++) {
     const char* row = kTownMap[2 * j];
@@ -1596,29 +1623,78 @@ void World::generate(uint32_t seed) {
         float cx = (blockMin(bx) + blockMax(bx)) * 0.5f, cz = (blockMin(bz) + blockMax(bz)) * 0.5f;
         flatZones.push_back({cx, cz, 20.f, 42.f, townHills(cx, cz)});
       }
+  buildTerrainLut();
 
   lp = new LightPainter();
   propModels.resize(kBlocks * kBlocks);
   const float mn = minCoord(), mx = maxCoord();
-  gfx::MeshWarp warp;
-  warp.h = [this](float x, float z) { return terrain(x, z); };
-  warp.maxEdge = [mn, mx](float x, float z) { return (x > mn - 30 && x < mx + 30 && z > mn - 30 && z < mx + 30) ? 14.f : 26.f; };
-  warp.detailEdge = 0.9f;
-  gfx::gWarp = &warp;
-  Gen g(*this, seed);
-  g.run();
-  lap("town geometry");
-  buildGrid();
-  lap("collision grid");
-  gfx::MeshWarp propWarp;  // props: bend only (they are small, and their index ranges must not change)
-  propWarp.h = warp.h;
-  gfx::gWarp = &propWarp;
-  rebuildProps(-1);
-  lap("prop meshes");
-  gfx::gWarp = nullptr;
-  propGlowAll.clear(); propTwAll.clear();
-  rebuildPropGlows();
-  // everything recorded during generation was in flat space: lift it onto the hills
+  sGenCtx.warp.h = [this](float x, float z) { return terrain(x, z); };
+  sGenCtx.warp.maxEdge = [mn, mx](float x, float z) { return (x > mn - 30 && x < mx + 30 && z > mn - 30 && z < mx + 30) ? 14.f : 26.f; };
+  sGenCtx.warp.minMaxEdge = 14.f;
+  sGenCtx.warp.detailEdge = 0.9f;
+  sGenCtx.warp.warpVerts = worldWarpBatch;
+  sGenCtx.warp.user = this;
+  sGenCtx.propWarp.h = sGenCtx.warp.h;
+  sGenCtx.propWarp.warpVerts = worldWarpBatch;
+  sGenCtx.propWarp.user = this;
+  sGenCtx.gen = new Gen(*this, seed);
+  sGenCtx.gen->runInit();
+  sGenCtx.step = 0;
+}
+
+bool World::generateStep(float* progress, const char** label) {
+  auto lap = [&](const char* what) {
+    double t = bootClock();
+    printf("[boot] %-22s %5.2f s\n", what, t - sGenCtx.tg);
+    sGenCtx.tg = t;
+  };
+  auto report = [&](float p, const char* s) {
+    if (progress) *progress = p;
+    if (label) *label = s;
+  };
+  int st = sGenCtx.step++;
+  if (st == 0) {
+    gfx::gWarp = &sGenCtx.warp;
+    long t0 = gfx::gWarpStats.tris;
+    sGenCtx.gen->roads();
+    sGenCtx.tRoads = gfx::gWarpStats.tris - t0;
+    t0 = gfx::gWarpStats.tris;
+    sGenCtx.gen->river();
+    sGenCtx.tRiver = gfx::gWarpStats.tris - t0;
+    gfx::gWarp = nullptr;
+    report(0.15f, "BUILDING NORTH POLE TOWN...");
+    return false;
+  }
+  if (st >= 1 && st <= kBlocks) {
+    gfx::gWarp = &sGenCtx.warp;
+    sGenCtx.gen->runRow(st - 1, sGenCtx.perKind);
+    gfx::gWarp = nullptr;
+    float frac = (float)st / kBlocks;
+    report(0.15f + frac * 0.45f, st < kBlocks ? "BUILDING NORTH POLE TOWN..." : "PLANTING THE PINE FOREST...");
+    return false;
+  }
+  if (st == kBlocks + 1) {
+    gfx::gWarp = &sGenCtx.warp;
+    sGenCtx.gen->runFinish(sGenCtx.tRoads, sGenCtx.tRiver, sGenCtx.perKind);
+    gfx::gWarp = nullptr;
+    delete sGenCtx.gen;
+    sGenCtx.gen = nullptr;
+    lap("town geometry");
+    buildGrid();
+    lap("collision grid");
+    report(0.75f, "DECORATING CHRISTMAS TREES...");
+    return false;
+  }
+  if (st == kBlocks + 2) {
+    gfx::gWarp = &sGenCtx.propWarp;
+    propGlowAll.clear(); propTwAll.clear();
+    rebuildProps(-1);
+    lap("prop meshes");
+    gfx::gWarp = nullptr;
+    report(0.92f, "STRINGING HOLIDAY LIGHTS...");
+    return false;
+  }
+  // final step: lift onto hills, upload prop glows, compute road graph edges
   auto lift = [this](V3& p) { p.y += terrain(p.x, p.z); };
   for (auto* g2 : {&propGlowAll, &propTwAll})
     for (auto& v : *g2) v.y += terrain(v.x, v.z);
@@ -1636,23 +1712,9 @@ void World::generate(uint32_t seed) {
     for (auto& pm : propModels) for (auto& m : pm.parts) pt += m.count / 3;
     int nt = 0, nl = 0, nc = 0, nf = 0;
     for (auto& p : props) (p.type == PROP_TREE ? nt : p.type == PROP_LAMP ? nl : p.type == PROP_CANE ? nc : nf)++;
-    MeshBuilder tb;
-    Rng tr(1);
-    models::xmasTree(tb, nullptr, V3(), 4.f, tr, true, 1);
-    size_t t1 = tb.idx.size() / 3, v1 = tb.v.size();
-    tb.clear();
-    models::xmasTree(tb, nullptr, V3(), 4.f, tr, true, 0);
     printf("[world] detail split: %ld of %ld static tris are small (<0.9 m edges)\n", gfx::gWarpStats.detailTris, gfx::gWarpStats.tris);
-    {
-      const gfx::WarpStats& S = gfx::gWarpStats;
-      printf("[world] static before hill subdivision %ld | by longest edge <0.5 %ld, <0.9 %ld, <2 %ld, <5 %ld, <10 %ld, more %ld\n", S.inTris,
-             S.bySize[0], S.bySize[1], S.bySize[2], S.bySize[3], S.bySize[4], S.bySize[5]);
-      printf("[world] static by texture:");
-      for (int t = 0; t < 16; t++) if (S.byTex[t]) printf(" %d:%ld", t, S.byTex[t]);
-      printf("\n");
-    }
-    printf("[world] static %ld tris in %d meshes | props %ld tris (%d trees, %d lamps, %d canes, %d fences) | tree %zu tris/%zu verts, low detail %zu tris\n",
-           wt, (int)model.parts.size(), pt, nt, nl, nc, nf, t1, v1, tb.idx.size() / 3);
+    printf("[world] static %ld tris in %d meshes | props %ld tris (%d trees, %d lamps, %d canes, %d fences)\n",
+           wt, (int)model.parts.size(), pt, nt, nl, nc, nf);
   }
   for (Spot& s : spots) {
     const Edge& e = edges[nearestEdge(s.pos)];
@@ -1661,7 +1723,15 @@ void World::generate(uint32_t seed) {
   const Edge& we = edges[nearestEdge(workshop.pos)];
   workshop.na = we.a; workshop.nb = we.b;
   lap("finish");
-  printf("[boot] world total          %5.2f s\n", bootClock() - tg0);
+  printf("[boot] world total          %5.2f s\n", bootClock() - sGenCtx.tg0);
+  sGenCtx.clear();
+  report(1.0f, "WARMING UP THE SLEIGH...");
+  return true;
+}
+
+void World::generate(uint32_t seed) {
+  generateStart(seed);
+  while (!generateStep(nullptr, nullptr)) {}
 }
 
 bool World::road(int i, int j, int d) const {
@@ -1931,6 +2001,7 @@ void World::rebuildProps(int) {
   }
   propModels.resize(NB);
   propModelsLow.resize(NB);
+  const bool collectGlows = propGlowAll.empty() && propTwAll.empty();
   for (int lod = 0; lod < 2; lod++) {
     std::vector<Model>& models = lod ? propModelsLow : propModels;
     for (int k = 0; k < NB; k++) {
@@ -1942,11 +2013,19 @@ void World::rebuildProps(int) {
         p.part[lod] = (int)models[k].parts.size();
         p.first[lod] = (int)b.idx.size();
         if (lod == 0) {
-          if (p.type == PROP_LAMP) props::lamp(b, nullptr, p.a, p.dir, p.bow);
-          else if (p.type == PROP_CANE) props::cane(b, nullptr, p.a, p.h);
-          else if (p.type == PROP_TREE) props::tree(b, nullptr, p.a, p.h, p.bow, p.seed);
+          if (collectGlows) {
+            p.glowFirst = (int)propGlowAll.size();
+            p.twFirst = (int)propTwAll.size();
+          }
+          if (p.type == PROP_LAMP) props::lamp(b, collectGlows ? &propGlowAll : nullptr, p.a, p.dir, p.bow);
+          else if (p.type == PROP_CANE) props::cane(b, collectGlows ? &propGlowAll : nullptr, p.a, p.h);
+          else if (p.type == PROP_TREE) props::tree(b, (collectGlows && p.bow) ? &propTwAll : nullptr, p.a, p.h, p.bow, p.seed);
           else if (p.type == PROP_ITEM) props::item(b, p.kind, p.a, p.dir, false);
           else props::fence(b, p.a, p.b);
+          if (collectGlows) {
+            p.glowN = (int)propGlowAll.size() - p.glowFirst;
+            p.twN = (int)propTwAll.size() - p.twFirst;
+          }
         } else {
           if (p.type == PROP_LAMP) props::lampLow(b, p.a, p.dir, p.bow);
           else if (p.type == PROP_CANE) props::caneLow(b, p.a, p.h);
@@ -2057,6 +2136,19 @@ void World::setPropAlive(int i, bool alive) {
   }
 }
 
+void World::buildTerrainLut() {
+  // Pre-bake smooth terrain heightfield for fast bilinear lookups (used during generation and runtime)
+  terrainLut.resize(kTerrainN * kTerrainN);
+  const float span = kGrid * gridCell;
+  const float step = span / (kTerrainN - 1);
+  for (int j = 0; j < kTerrainN; j++) {
+    float z = gridOrigin + j * step;
+    for (int i = 0; i < kTerrainN; i++)
+      terrainLut[j * kTerrainN + i] = terrainExact(gridOrigin + i * step, z);
+  }
+  terrainLutReady = true;
+}
+
 void World::buildGrid() {
   for (auto& row : gridBoxes) for (auto& c : row) c.clear();
   for (auto& row : gridCircles) for (auto& c : row) c.clear();
@@ -2094,15 +2186,7 @@ void World::buildGrid() {
     cellRange(rp.c.z - rad, rp.c.z + rad, j0, j1);
     for (int j = j0; j <= j1; j++) for (int i = i0; i <= i1; i++) gridRamps[i][j].push_back(k);
   }
-  // Pre-bake smooth terrain heightfield for fast bilinear runtime lookups
-  terrainLut.resize(kTerrainN * kTerrainN);
-  const float span = kGrid * gridCell;
-  const float step = span / (kTerrainN - 1);
-  for (int j = 0; j < kTerrainN; j++) {
-    float z = gridOrigin + j * step;
-    for (int i = 0; i < kTerrainN; i++)
-      terrainLut[j * kTerrainN + i] = terrainExact(gridOrigin + i * step, z);
-  }
+  if (!terrainLutReady) buildTerrainLut();
   groundGridReady = true;
 }
 
@@ -2139,7 +2223,7 @@ float World::terrainExact(float x, float z) const {
 }
 
 float World::terrain(float x, float z) const {
-  if (groundGridReady) {
+  if (terrainLutReady) {
     const float invStep = (kTerrainN - 1) / (kGrid * gridCell);
     float fx = (x - gridOrigin) * invStep, fz = (z - gridOrigin) * invStep;
     int ix = (int)std::floor(fx), iz = (int)std::floor(fz);
@@ -2153,6 +2237,30 @@ float World::terrain(float x, float z) const {
     }
   }
   return terrainExact(x, z);
+}
+
+void World::terrainAndSlope(float x, float z, float& h, float& hx, float& hz) const {
+  if (terrainLutReady) {
+    const float invStep = (kTerrainN - 1) / (kGrid * gridCell);
+    float fx = (x - gridOrigin) * invStep, fz = (z - gridOrigin) * invStep;
+    int ix = (int)std::floor(fx), iz = (int)std::floor(fz);
+    if (ix >= 0 && iz >= 0 && ix < kTerrainN - 1 && iz < kTerrainN - 1) {
+      float tx = fx - ix, tz = fz - iz;
+      const float* row0 = &terrainLut[iz * kTerrainN + ix];
+      const float* row1 = row0 + kTerrainN;
+      float h00 = row0[0], h10 = row0[1], h01 = row1[0], h11 = row1[1];
+      float h0 = h00 + (h10 - h00) * tx;
+      float h1 = h01 + (h11 - h01) * tx;
+      h = h0 + (h1 - h0) * tz;
+      hx = ((h10 - h00) * (1.f - tz) + (h11 - h01) * tz) * invStep;
+      hz = ((h01 - h00) * (1.f - tx) + (h11 - h10) * tx) * invStep;
+      return;
+    }
+  }
+  const float e = 0.5f;
+  h = terrainExact(x, z);
+  hx = (terrainExact(x + e, z) - terrainExact(x - e, z)) / (2 * e);
+  hz = (terrainExact(x, z + e) - terrainExact(x, z - e)) / (2 * e);
 }
 
 float World::groundHeight(float x, float z) const {

@@ -8,7 +8,7 @@ static const C4 kLights[] = {C4(255, 60, 50), C4(60, 255, 90), C4(70, 120, 255),
 // Spruce built from stacked, jagged branch "skirts": each tier is a fan of drooping spikes
 // (lighter at the tips, dark towards the trunk) with an irregular snow layer resting on top.
 // detail 1 = hero/city trees, 0 = cheap forest backdrop.
-void xmasTree(MeshBuilder& b, std::vector<gfx::PointVtx>* lights, V3 p, float h, Rng& r, bool decorated, int detail) {
+static void buildXmasTreeRaw(MeshBuilder& b, std::vector<gfx::PointVtx>* lights, V3 p, float h, Rng& r, bool decorated, int detail) {
   M4 saved = b.xf;
   b.emi = 0;
   // trunk
@@ -103,6 +103,77 @@ void xmasTree(MeshBuilder& b, std::vector<gfx::PointVtx>* lights, V3 p, float h,
     }
   }
   b.xf = saved;
+}
+
+void xmasTree(MeshBuilder& b, std::vector<gfx::PointVtx>* lights, V3 p, float h, Rng& r, bool decorated, int detail) {
+  // Stamp from a small bank of prebuilt unit-height templates (rotated by a random yaw)
+  // when b.xf is identity: avoids recomputing thousands of trig/normal calls per tree at boot.
+  const float* m = b.xf.m;
+  bool isIdent = (m[0] == 1.f && m[5] == 1.f && m[10] == 1.f && m[15] == 1.f &&
+                  m[1] == 0.f && m[2] == 0.f && m[4] == 0.f && m[6] == 0.f &&
+                  m[8] == 0.f && m[9] == 0.f && m[12] == 0.f && m[13] == 0.f && m[14] == 0.f);
+  if (!isIdent) { buildXmasTreeRaw(b, lights, p, h, r, decorated, detail); return; }
+
+  struct TreeTpl {
+    bool built = false;
+    std::vector<Vtx> v;
+    std::vector<uint16_t> idx;
+    std::vector<gfx::PointVtx> lights;  // unit-height light positions (built at refH = 4.0)
+  };
+  static const int kVars = 4;
+  static TreeTpl bank[2][2][kVars];  // [detail?1:0][decorated?1:0][var]
+  int dIdx = detail ? 1 : 0, decIdx = decorated ? 1 : 0;
+  int var = (int)(r.next() % kVars);
+  TreeTpl& tpl = bank[dIdx][decIdx][var];
+  if (!tpl.built) {
+    MeshBuilder tb;
+    Rng tr(1009u + (uint32_t)(dIdx * 101 + decIdx * 37 + var * 17));
+    // Build at reference height 4.0 so light count and bauble size match real town trees, then normalize to 1.0
+    const float refH = 4.0f;
+    buildXmasTreeRaw(tb, decorated ? &tpl.lights : nullptr, V3(0, 0, 0), refH, tr, decorated, detail);
+    const float invH = 1.f / refH;
+    for (Vtx& tv : tb.v) { tv.x *= invH; tv.y *= invH; tv.z *= invH; }
+    for (gfx::PointVtx& lp : tpl.lights) { lp.x *= invH; lp.y *= invH; lp.z *= invH; }
+    tpl.v.swap(tb.v);
+    tpl.idx.swap(tb.idx);
+    tpl.built = true;
+  }
+
+  float yaw = r.range(0.f, 6.283185f);
+  float cs = std::cos(yaw), sn = std::sin(yaw);
+  uint16_t base = (uint16_t)b.v.size();
+  b.v.reserve(b.v.size() + tpl.v.size());
+  for (const Vtx& tv : tpl.v) {
+    Vtx v = tv;
+    v.x = (tv.x * cs - tv.z * sn) * h + p.x;
+    v.y = tv.y * h + p.y;
+    v.z = (tv.x * sn + tv.z * cs) * h + p.z;
+    float rnx = tv.nx * cs - tv.nz * sn;
+    float rnz = tv.nx * sn + tv.nz * cs;
+    int inx = (int)(rnx + (rnx >= 0.f ? 0.5f : -0.5f));
+    int inz = (int)(rnz + (rnz >= 0.f ? 0.5f : -0.5f));
+    v.nx = (int8_t)(inx < -127 ? -127 : inx > 127 ? 127 : inx);
+    v.nz = (int8_t)(inz < -127 ? -127 : inz > 127 ? 127 : inz);
+    b.v.push_back(v);
+  }
+  b.idx.reserve(b.idx.size() + tpl.idx.size());
+  for (uint16_t ix : tpl.idx) b.idx.push_back((uint16_t)(base + ix));
+
+  if (decorated && lights && !tpl.lights.empty()) {
+    const size_t nL = tpl.lights.size();
+    lights->reserve(lights->size() + nL);
+    for (size_t i = 0; i < nL; i++) {
+      gfx::PointVtx lp = tpl.lights[i];
+      float lx = lp.x, lz = lp.z;
+      lp.x = (lx * cs - lz * sn) * h + p.x;
+      lp.y = lp.y * h + p.y;
+      lp.z = (lx * sn + lz * cs) * h + p.z;
+      if (i + 2 == nL) lp.size = h * 0.12f;
+      else if (i + 1 == nL) lp.size = h * 0.35f;
+      else lp.size = 0.28f + h * 0.012f;
+      lights->push_back(lp);
+    }
+  }
 }
 
 void snowman(MeshBuilder& b, V3 p, float s, float yaw) {

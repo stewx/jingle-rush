@@ -80,7 +80,11 @@ void addToModel(Model& mdl, MeshBuilder& b, int tex);  // uploads and clears b
 struct MeshWarp {
   std::function<float(float, float)> h;
   std::function<float(float, float)> maxEdge;
+  float minMaxEdge = 0;  // lower bound on maxEdge (lets small triangles skip subdivision completely)
   float detailEdge = 0;  // >0: triangles whose longest edge is shorter go to separate "detail" meshes
+  // Optional fast batch warp (bends all vertices in place, avoiding per-vertex std::function + 5x lookups)
+  void (*warpVerts)(Vtx* v, size_t n, void* user) = nullptr;
+  void* user = nullptr;
 };
 struct WarpStats { long tris = 0, detailTris = 0, inTris = 0, byTex[16] = {}, bySize[6] = {}; };
 extern WarpStats gWarpStats;

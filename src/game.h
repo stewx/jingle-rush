@@ -15,6 +15,9 @@ struct Input {
 };
 
 void gameInit();
+void gameBootStart();  // fast init (shaders + HUD font) so the loading screen can render immediately
+bool gameBootStep(float* progress, const char** label);  // one incremental boot step; returns true when ready
+void gameDrawLoading(int screenW, int screenH, float progress, const char* label, float time);
 void gameFrame(float dt, const Input& in, int screenW, int screenH);
 float gamePlaySeconds();
 void gameSetAutopilot(bool on);  // attract/demo mode: the game drives itself (used for recording)  // seconds into the current run, or -1 when not driving

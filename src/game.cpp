@@ -1895,110 +1895,264 @@ void drawDebug(int sw, int sh) {
 }  // namespace
 
 // ================================================================== public
-void gameInit() {
+static int sBootPhase = 0;  // 0 = world gen, 1 = textures, 2 = models & finish, 3 = done
+
+void gameBootStart() {
   auto clk = [] { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); };
   double t0 = clk();
   gfx::init();
   ui::init();
   printf("[boot] gfx+ui init            %5.2f s\n", clk() - t0);
-  world.generate(1225);
-  gfx::finishTextures();
-  double t1 = clk();
-  models::sleigh(mSleigh);
-  for (int i = 0; i < kCarVariantN; i++) {
-    const CarVariant& v = kCarVariants[i];
-    for (int d = 0; d < 3; d++) models::car(mCarNear[i][d], v.type, v.paint, v.extras, false, d);
-    models::car(mCarFar[i], v.type, v.paint, v.extras, true);
-  }
-  {
-    auto tris = [](const Model& m) { long t = 0; for (auto& p : m.parts) t += p.count / 3; return t; };
-    printf("[boot] car tris near/far:");
-    for (int i = 0; i < kCarVariantN; i++) printf(" %ld/%ld", tris(mCarNear[i][0]), tris(mCarFar[i]));
-    printf("\n");
-  }
-  models::arrow(mArrow, C4(60, 255, 90));
-  models::arrow(mArrowGold, C4(255, 200, 40));
-  for (int i = 0; i < 5; i++) models::gift(mGift[i], i);
-  models::elf(mElf[0], C4(30, 140, 60));
-  models::elf(mElf[1], C4(200, 25, 35));
-  models::elf(mElf[2], C4(40, 80, 180));
-  for (int i = 0; i < 8; i++) models::person(mPerson[i], i);
-  {
-    MeshBuilder b;
-    models::snowman(b, V3(0, 0, 0), 1.0f, 0);
-    gfx::addToModel(mSnowman, b, TEX_WHITE);
-  }
-  {
-    MeshBuilder b;
-    props::lamp(b, nullptr, V3(0, -2.8f, 0), V3(0, 0, 1), true);
-    gfx::addToModel(mLampPole, b, TEX_WHITE);
-    for (int i = 0; i < 2; i++) {
-      b.col = i ? C4(230, 230, 235) : C4(210, 20, 35);
-      b.cylinder(V3(0, -0.3f + i * 0.3f, 0), 0.14f, 0.14f, 0.3f, 6, true);
+  world.generateStart(1225);
+  sBootPhase = 0;
+}
+
+bool gameBootStep(float* progress, const char** label) {
+  auto clk = [] { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); };
+  auto report = [&](float p, const char* s) {
+    if (progress) *progress = p;
+    if (label) *label = s;
+  };
+  if (sBootPhase == 0) {
+    float wp = 0.f;
+    const char* wl = "BUILDING NORTH POLE TOWN...";
+    if (world.generateStep(&wp, &wl)) {
+      sBootPhase = 1;
+      report(0.84f, "PAINTING SNOW & LIGHTS...");
+    } else {
+      report(0.08f + wp * 0.76f, wl);
     }
-    gfx::addToModel(mCaneChunk, b, TEX_WHITE);
-    b.col = C4(235, 235, 240);
-    b.box({-0.04f, -0.06f, -0.75f}, {0.04f, 0.06f, 0.75f});
-    gfx::addToModel(mPlank, b, TEX_WHITE);
-    b.col = C4(235, 235, 240);
-    b.box({-0.06f, -0.48f, -0.06f}, {0.06f, 0.48f, 0.06f});
-    gfx::addToModel(mPost, b, TEX_WHITE);
-    for (int k = 0; k < ITEM_COUNT; k++) {  // whole items, centred, for tumbling away when hit
-      props::item(b, k, V3(0, k == ITEM_BUSSTOP ? -1.3f : -0.5f, 0), V3(0, 0, 1), false);
-      gfx::addToModel(mItem[k], b, TEX_WHITE);
+    return false;
+  }
+  if (sBootPhase == 1) {
+    gfx::finishTextures();
+    sBootPhase = 2;
+    report(0.92f, "WARMING UP THE SLEIGH...");
+    return false;
+  }
+  if (sBootPhase == 2) {
+    double t1 = clk();
+    models::sleigh(mSleigh);
+    for (int i = 0; i < kCarVariantN; i++) {
+      const CarVariant& v = kCarVariants[i];
+      for (int d = 0; d < 3; d++) models::car(mCarNear[i][d], v.type, v.paint, v.extras, false, d);
+      models::car(mCarFar[i], v.type, v.paint, v.extras, true);
+    }
+    {
+      auto tris = [](const Model& m) { long t = 0; for (auto& p : m.parts) t += p.count / 3; return t; };
+      printf("[boot] car tris near/far:");
+      for (int i = 0; i < kCarVariantN; i++) printf(" %ld/%ld", tris(mCarNear[i][0]), tris(mCarFar[i]));
+      printf("\n");
+    }
+    models::arrow(mArrow, C4(60, 255, 90));
+    models::arrow(mArrowGold, C4(255, 200, 40));
+    for (int i = 0; i < 5; i++) models::gift(mGift[i], i);
+    models::elf(mElf[0], C4(30, 140, 60));
+    models::elf(mElf[1], C4(200, 25, 35));
+    models::elf(mElf[2], C4(40, 80, 180));
+    for (int i = 0; i < 8; i++) models::person(mPerson[i], i);
+    {
+      MeshBuilder b;
+      models::snowman(b, V3(0, 0, 0), 1.0f, 0);
+      gfx::addToModel(mSnowman, b, TEX_WHITE);
+    }
+    {
+      MeshBuilder b;
+      props::lamp(b, nullptr, V3(0, -2.8f, 0), V3(0, 0, 1), true);
+      gfx::addToModel(mLampPole, b, TEX_WHITE);
+      for (int i = 0; i < 2; i++) {
+        b.col = i ? C4(230, 230, 235) : C4(210, 20, 35);
+        b.cylinder(V3(0, -0.3f + i * 0.3f, 0), 0.14f, 0.14f, 0.3f, 6, true);
+      }
+      gfx::addToModel(mCaneChunk, b, TEX_WHITE);
+      b.col = C4(235, 235, 240);
+      b.box({-0.04f, -0.06f, -0.75f}, {0.04f, 0.06f, 0.75f});
+      gfx::addToModel(mPlank, b, TEX_WHITE);
+      b.col = C4(235, 235, 240);
+      b.box({-0.06f, -0.48f, -0.06f}, {0.06f, 0.48f, 0.06f});
+      gfx::addToModel(mPost, b, TEX_WHITE);
+      for (int k = 0; k < ITEM_COUNT; k++) {  // whole items, centred, for tumbling away when hit
+        props::item(b, k, V3(0, k == ITEM_BUSSTOP ? -1.3f : -0.5f, 0), V3(0, 0, 1), false);
+        gfx::addToModel(mItem[k], b, TEX_WHITE);
+      }
+    }
+    for (int k = 0; k < 2; k++) {  // unit-height trees (scaled per prop) for the toppling debris
+      MeshBuilder b;
+      props::tree(b, nullptr, V3(0, 0, 0), 1.f, k == 1, 77 + k);
+      gfx::addToModel(mTree[k], b, TEX_WHITE);
+    }
+    {  // snowman pieces, each centred on its own pivot
+      MeshBuilder b;
+      const C4 snow(245, 248, 255), coal(20, 20, 25), red(200, 20, 30), wood(90, 60, 40);
+      b.col = snow; b.sphere({0, 0, 0}, {0.62f, 0.58f, 0.62f}, 9, 6);
+      gfx::addToModel(mSnowPart[0], b, TEX_WHITE);
+      b.col = snow; b.sphere({0, 0, 0}, {0.46f, 0.44f, 0.46f}, 9, 6);
+      b.col = coal;
+      for (int i = 0; i < 3; i++) b.boxC({0, -0.15f + i * 0.17f, 0.44f - std::fabs((float)(i - 1)) * 0.02f}, {0.04f, 0.04f, 0.03f});
+      b.col = red;
+      b.cylinder({0, 0.3f, 0}, 0.34f, 0.34f, 0.14f, 10, false);
+      b.boxC({0.18f, 0.15f, 0.3f}, {0.08f, 0.2f, 0.04f});
+      gfx::addToModel(mSnowPart[1], b, TEX_WHITE);
+      b.col = snow; b.sphere({0, 0, 0}, {0.33f, 0.33f, 0.33f}, 8, 6);
+      b.col = coal;
+      b.boxC({-0.11f, 0.08f, 0.29f}, {0.04f, 0.04f, 0.03f});
+      b.boxC({0.11f, 0.08f, 0.29f}, {0.04f, 0.04f, 0.03f});
+      b.xf = M4::translate({0, 0, 0.3f}) * M4::rotX(kPi / 2);
+      b.col = C4(255, 120, 20);
+      b.cone({0, 0, 0}, 0.06f, 0.28f, 6);
+      b.xf = M4::identity();
+      gfx::addToModel(mSnowPart[2], b, TEX_WHITE);
+      b.col = coal;
+      b.cylinder({0, -0.22f, 0}, 0.36f, 0.36f, 0.05f, 10, true);
+      b.cylinder({0, -0.18f, 0}, 0.22f, 0.22f, 0.4f, 10, true);
+      b.col = red;
+      b.cylinder({0, -0.16f, 0}, 0.225f, 0.225f, 0.08f, 10, false);
+      gfx::addToModel(mSnowPart[3], b, TEX_WHITE);
+      for (int i = 4; i < 6; i++) {
+        b.col = wood;
+        b.cylinder({0, -0.32f, 0}, 0.03f, 0.02f, 0.65f, 4, false);
+        b.cylinder({0, 0.1f, 0}, 0.015f, 0.01f, 0.2f, 3, false);
+        gfx::addToModel(mSnowPart[i], b, TEX_WHITE);
+      }
+    }
+    env.lightmap = world.lightmap;
+    env.lmOrigin = world.lmOrigin;
+    env.lmInvSize = world.lmInvSize;
+    // moon high in the sky in front of the default chase direction
+    env.moonDir = norm(V3(0.45f, 0.42f, 0.78f));
+    initSnow();
+    resetEntities();
+    sl.pos = world.startPos;
+    sl.yaw = world.startYaw;
+    G.best = platformLoadBest();
+    audio::setMusic(0.45f, 0.92f);
+    printf("[boot] models, lightmap, rest  %5.2f s\n", clk() - t1);
+    sBootPhase = 3;
+    report(1.0f, "READY TO RIDE!");
+    return true;
+  }
+  report(1.0f, "READY TO RIDE!");
+  return true;
+}
+
+void gameInit() {
+  gameBootStart();
+  while (!gameBootStep(nullptr, nullptr)) {}
+}
+
+void gameDrawLoading(int sw, int sh, float progress, const char* label, float time) {
+  glViewport(0, 0, sw, sh);
+  glDisable(GL_SCISSOR_TEST);
+  glDisable(GL_DEPTH_TEST);
+  glClearColor(0.03f, 0.05f, 0.14f, 1.f);
+  glClear(GL_COLOR_BUFFER_BIT);
+  ui::begin(sw, sh);
+  const float W = ui::width(), H = ui::height(), cx = W * 0.5f;
+
+  // Midnight winter sky gradient
+  ui::rectGrad(0, 0, W, H * 0.68f, C4(6, 10, 32), C4(18, 34, 78));
+  ui::rectGrad(0, H * 0.68f, W, H * 0.32f, C4(18, 34, 78), C4(34, 56, 108));
+
+  // Soft glowing winter moon (top-right)
+  const float mx = W * 0.82f, my = H * 0.20f;
+  ui::arc(mx, my, 0, 115, 0, 2 * kPi, C4(180, 210, 255, 18), 24);
+  ui::arc(mx, my, 0, 74, 0, 2 * kPi, C4(220, 235, 255, 36), 24);
+  ui::arc(mx, my, 0, 44, 0, 2 * kPi, C4(255, 248, 224, 235), 24);
+
+  // Twinkling stars
+  for (int i = 0; i < 42; i++) {
+    uint32_t h1 = (uint32_t)(i * 2654435761u);
+    uint32_t h2 = (uint32_t)((i + 17) * 2246822519u);
+    float sx = (h1 % 1000) * 0.001f * W;
+    float sy = (h2 % 1000) * 0.001f * (H * 0.58f);
+    float tw = 0.45f + 0.55f * std::sin(time * (1.8f + (i % 5) * 0.4f) + i * 1.7f);
+    float sz = (i % 4 == 0) ? 4.f : 2.5f;
+    ui::rect(sx, sy, sz, sz, C4(235, 242, 255, (uint8_t)(210 * tw)));
+  }
+
+  // Rolling snowy hills silhouette at the bottom
+  const int segs = 24;
+  for (int i = 0; i < segs; i++) {
+    float x0 = W * (float)i / segs, x1 = W * (float)(i + 1) / segs;
+    auto hillBack = [&](float x) { return H - 120.f - 34.f * std::sin(x * 0.0045f + 0.8f) - 18.f * std::cos(x * 0.009f); };
+    auto hillFront = [&](float x) { return H - 72.f - 26.f * std::sin(x * 0.0055f + 2.4f); };
+    ui::quad({x0, hillBack(x0)}, {x1, hillBack(x1)}, {x1, H}, {x0, H},
+             C4(34, 58, 108), C4(34, 58, 108), C4(20, 34, 68), C4(20, 34, 68));
+    ui::quad({x0, hillFront(x0)}, {x1, hillFront(x1)}, {x1, H}, {x0, H},
+             C4(210, 228, 250), C4(210, 228, 250), C4(150, 178, 218), C4(150, 178, 218));
+  }
+
+  // Stylized pine tree silhouettes along the front ridge
+  const float treeXs[] = {0.06f, 0.11f, 0.17f, 0.23f, 0.77f, 0.84f, 0.90f, 0.95f};
+  for (int i = 0; i < 8; i++) {
+    float tx = W * treeXs[i];
+    float ty = H - 70.f - 26.f * std::sin(tx * 0.0055f + 2.4f);
+    float th = 46.f + (i % 3) * 14.f;
+    C4 tc = (i % 2 == 0) ? C4(16, 46, 48) : C4(22, 60, 56);
+    for (int t = 0; t < 3; t++) {
+      float yBot = ty - t * th * 0.25f, yTop = yBot - th * 0.45f;
+      float hw = (1.f - t * 0.22f) * th * 0.32f;
+      ui::quad({tx, yTop}, {tx, yTop}, {tx + hw, yBot}, {tx - hw, yBot}, tc, tc, tc, tc);
     }
   }
-  for (int k = 0; k < 2; k++) {  // unit-height trees (scaled per prop) for the toppling debris
-    MeshBuilder b;
-    props::tree(b, nullptr, V3(0, 0, 0), 1.f, k == 1, 77 + k);
-    gfx::addToModel(mTree[k], b, TEX_WHITE);
+
+  // Animated falling snow
+  for (int i = 0; i < 56; i++) {
+    uint32_t h1 = (uint32_t)((i + 3) * 1597334677u);
+    uint32_t h2 = (uint32_t)((i + 29) * 3812015801u);
+    float speed = 42.f + (h1 % 60);
+    float fx = std::fmod((h1 % 1000) * 0.001f * W + std::sin(time * 1.1f + i) * 24.f + W, W);
+    float fy = std::fmod((h2 % 1000) * 0.001f * H + time * speed, H);
+    float sz = (i % 3 == 0) ? 5.f : 3.f;
+    ui::rect(fx, fy, sz, sz, C4(245, 250, 255, (i % 3 == 0) ? 200 : 130));
   }
-  {  // snowman pieces, each centred on its own pivot
-    MeshBuilder b;
-    const C4 snow(245, 248, 255), coal(20, 20, 25), red(200, 20, 30), wood(90, 60, 40);
-    b.col = snow; b.sphere({0, 0, 0}, {0.62f, 0.58f, 0.62f}, 9, 6);
-    gfx::addToModel(mSnowPart[0], b, TEX_WHITE);
-    b.col = snow; b.sphere({0, 0, 0}, {0.46f, 0.44f, 0.46f}, 9, 6);
-    b.col = coal;
-    for (int i = 0; i < 3; i++) b.boxC({0, -0.15f + i * 0.17f, 0.44f - std::fabs((float)(i - 1)) * 0.02f}, {0.04f, 0.04f, 0.03f});
-    b.col = red;
-    b.cylinder({0, 0.3f, 0}, 0.34f, 0.34f, 0.14f, 10, false);
-    b.boxC({0.18f, 0.15f, 0.3f}, {0.08f, 0.2f, 0.04f});
-    gfx::addToModel(mSnowPart[1], b, TEX_WHITE);
-    b.col = snow; b.sphere({0, 0, 0}, {0.33f, 0.33f, 0.33f}, 8, 6);
-    b.col = coal;
-    b.boxC({-0.11f, 0.08f, 0.29f}, {0.04f, 0.04f, 0.03f});
-    b.boxC({0.11f, 0.08f, 0.29f}, {0.04f, 0.04f, 0.03f});
-    b.xf = M4::translate({0, 0, 0.3f}) * M4::rotX(kPi / 2);
-    b.col = C4(255, 120, 20);
-    b.cone({0, 0, 0}, 0.06f, 0.28f, 6);
-    b.xf = M4::identity();
-    gfx::addToModel(mSnowPart[2], b, TEX_WHITE);
-    b.col = coal;
-    b.cylinder({0, -0.22f, 0}, 0.36f, 0.36f, 0.05f, 10, true);
-    b.cylinder({0, -0.18f, 0}, 0.22f, 0.22f, 0.4f, 10, true);
-    b.col = red;
-    b.cylinder({0, -0.16f, 0}, 0.225f, 0.225f, 0.08f, 10, false);
-    gfx::addToModel(mSnowPart[3], b, TEX_WHITE);
-    for (int i = 4; i < 6; i++) {
-      b.col = wood;
-      b.cylinder({0, -0.32f, 0}, 0.03f, 0.02f, 0.65f, 4, false);
-      b.cylinder({0, 0.1f, 0}, 0.015f, 0.01f, 0.2f, 3, false);
-      gfx::addToModel(mSnowPart[i], b, TEX_WHITE);
+
+  // Hero logo
+  ui::TextStyle title = style(128, C4(255, 244, 150), C4(255, 170, 30), C4(125, 16, 26), 8, ui::CENTER);
+  title.shadow = C4(0, 0, 0, 190);
+  title.shadowOff = 8;
+  ui::text("JINGLE RUSH", cx, 168, title);
+
+  ui::TextStyle sub = style(30, C4(215, 238, 255), C4(150, 195, 245), C4(10, 18, 45), 3, ui::CENTER);
+  sub.shadowOff = 3;
+  ui::text("NORTH POLE EXPRESS DELIVERY", cx, 308, sub);
+
+  // Festive progress bar
+  const float p = saturate(progress);
+  const float bw = std::min(680.f, W - 160.f), bh = 34.f;
+  const float bx = cx - bw * 0.5f, by = 438.f;
+  // Outer golden border + dark trough
+  ui::rect(bx - 5, by - 5, bw + 10, bh + 10, C4(255, 206, 72));
+  ui::rect(bx - 2, by - 2, bw + 4, bh + 4, C4(10, 16, 40));
+  ui::rectGrad(bx, by, bw, bh, C4(14, 24, 58), C4(22, 36, 78));
+  // Fill bar (festive red -> gold with subtle candy-cane shimmer)
+  const float fw = bw * p;
+  if (fw > 2.f) {
+    ui::rectGrad(bx, by, fw, bh, C4(255, 86, 76), C4(195, 24, 34));
+    ui::rectGrad(bx, by, fw, bh * 0.42f, C4(255, 220, 140, 120), C4(255, 180, 90, 0));
+    // Animated diagonal candy stripes clipped to [bx, bx + fw]
+    const float stripeW = 18.f, period = 44.f;
+    float shift = std::fmod(time * 55.f, period);
+    for (float sx = bx - period + shift; sx < bx + fw; sx += period) {
+      float x0 = std::max(bx, sx), x1 = std::min(bx + fw, sx + stripeW);
+      if (x1 > x0) ui::rect(x0, by, x1 - x0, bh, C4(255, 245, 220, 48));
     }
+    // Bright leading glow cap
+    ui::rect(bx + fw - std::min(6.f, fw), by, std::min(6.f, fw), bh, C4(255, 245, 190, 210));
   }
-  env.lightmap = world.lightmap;
-  env.lmOrigin = world.lmOrigin;
-  env.lmInvSize = world.lmInvSize;
-  // moon high in the sky in front of the default chase direction
-  env.moonDir = norm(V3(0.45f, 0.42f, 0.78f));
-  initSnow();
-  resetEntities();
-  sl.pos = world.startPos;
-  sl.yaw = world.startYaw;
-  G.best = platformLoadBest();
-  audio::setMusic(0.45f, 0.92f);
-  printf("[boot] models, lightmap, rest  %5.2f s\n", clk() - t1);
+
+  // Status label + percentage
+  ui::TextStyle stLbl = style(26, C4(255, 245, 220), C4(230, 220, 200), C4(10, 16, 40), 3, ui::LEFT);
+  stLbl.shadowOff = 2;
+  ui::text(label && label[0] ? label : "LOADING THE SLEIGH...", bx, by + bh + 18.f, stLbl);
+
+  char pct[16];
+  snprintf(pct, sizeof pct, "%d%%", (int)(p * 100.f + 0.5f));
+  ui::TextStyle stPct = style(26, C4(255, 225, 110), C4(255, 175, 40), C4(10, 16, 40), 3, ui::RIGHT);
+  stPct.shadowOff = 2;
+  ui::text(pct, bx + bw, by + bh + 18.f, stPct);
+
+  ui::end();
 }
 
 float gamePlaySeconds() { return G.phase == PH_PLAY ? G.phaseT : -1.f; }

@@ -707,7 +707,35 @@ GLuint makeAlphaTexture(int w, int h, const uint8_t* a) {
 GLuint texture(int t) { return sTex[t]; }
 
 Quality gQ;
+static void ensureFullShaders() {
+  if (sWorldFull) return;
+  sWorldFull = makeProgram(kWorldVS, kWorldFS, {"aPos", "aNrm", "aCol", "aUV"});
+  sSkyFull = makeProgram(kSkyVS, kSkyFS, {"aPos"});
+  sWaterFull = makeProgram(kWaterVS, kWaterFS, {"aPos"});
+  sWLFull = initWorldLocs(sWorldFull);
+  sSLFull = initSkyLocs(sSkyFull);
+  sWtLFull = initWaterLocs(sWaterFull);
+}
+
+static void ensureCheapShaders() {
+  if (sWorldCheap) return;
+  sWorldCheap = makeProgram(kWorldCheapVS, kWorldCheapFS, {"aPos", "aNrm", "aCol", "aUV"});
+  sWorldCheapUntex = makeProgram(kWorldCheapUntexVS, kWorldUntexFS, {"aPos", "aNrm", "aCol"});
+  sWorldStatic = makeProgram(kWorldStaticVS, kWorldStaticFS, {"aPos", "aNrm", "aCol", "aUV"});
+  sWorldStaticUntex = makeProgram(kWorldStaticUntexVS, kWorldUntexFS, {"aPos", "aNrm", "aCol"});
+  sSkyCheap = makeProgram(kSkyCheapVS, kSkyCheapFS, {"aPos"});
+  sWaterCheap = makeProgram(kWaterCheapVS, kWaterCheapFS, {"aPos"});
+  sWLCheap = initWorldLocs(sWorldCheap);
+  sWLCheapUntex = initWorldLocs(sWorldCheapUntex);
+  sWLStatic = initWorldLocs(sWorldStatic);
+  sWLStaticUntex = initWorldLocs(sWorldStaticUntex);
+  sSLCheap = initSkyLocs(sSkyCheap);
+  sWtLCheap = initWaterLocs(sWaterCheap);
+}
+
 void applyQuality() {
+  if (gQ.cheapShaders) ensureCheapShaders();
+  else ensureFullShaders();
   bool c = gQ.cheapShaders && sWorldCheap && sSkyCheap && sWaterCheap;
   sWorldProg = c ? sWorldCheap : sWorldFull;
   sSkyProg = c ? sSkyCheap : sSkyFull;
@@ -723,34 +751,23 @@ static double clkSec() { return std::chrono::duration<double>(std::chrono::stead
 
 bool init() {
   double t0 = clkSec();
-  sWorldProg = sWorldFull = makeProgram(kWorldVS, kWorldFS, {"aPos", "aNrm", "aCol", "aUV"});
-  sWorldCheap = makeProgram(kWorldCheapVS, kWorldCheapFS, {"aPos", "aNrm", "aCol", "aUV"});
-  sWorldCheapUntex = makeProgram(kWorldCheapUntexVS, kWorldUntexFS, {"aPos", "aNrm", "aCol"});
-  sWorldStatic = makeProgram(kWorldStaticVS, kWorldStaticFS, {"aPos", "aNrm", "aCol", "aUV"});
-  sWorldStaticUntex = makeProgram(kWorldStaticUntexVS, kWorldUntexFS, {"aPos", "aNrm", "aCol"});
-  sSkyCheap = makeProgram(kSkyCheapVS, kSkyCheapFS, {"aPos"});
-  sWaterCheap = makeProgram(kWaterCheapVS, kWaterCheapFS, {"aPos"});
+  if (gQ.cheapShaders) {
+    ensureCheapShaders();
+    sWorldProg = sWorldCheap; sSkyProg = sSkyCheap; sWaterProg = sWaterCheap;
+  } else {
+    ensureFullShaders();
+    sWorldProg = sWorldFull; sSkyProg = sSkyFull; sWaterProg = sWaterFull;
+  }
   sPointProg = makeProgram(kPointVS, kPointFS, {"aPosSize", "aCol", "aSeed"});
-  sSkyProg = sSkyFull = makeProgram(kSkyVS, kSkyFS, {"aPos"});
   sFxProg = makeProgram(kFxVS, kFxFS, {"aPos", "aUV", "aCol"});
-  sWaterProg = sWaterFull = makeProgram(kWaterVS, kWaterFS, {"aPos"});
   sTintProg = makeProgram(kTintVS, kTintFS, {"aPos"});
-  sWLFull = initWorldLocs(sWorldFull);
-  sWLCheap = initWorldLocs(sWorldCheap);
-  sWLCheapUntex = initWorldLocs(sWorldCheapUntex);
-  sWLStatic = initWorldLocs(sWorldStatic);
-  sWLStaticUntex = initWorldLocs(sWorldStaticUntex);
   sPL = {glGetUniformLocation(sPointProg, "uVP"), glGetUniformLocation(sPointProg, "uCam"),
          glGetUniformLocation(sPointProg, "uProj"), glGetUniformLocation(sPointProg, "uTime"),
          glGetUniformLocation(sPointProg, "uTwinkle"), glGetUniformLocation(sPointProg, "uFogD"),
          glGetUniformLocation(sPointProg, "uMaxPt")};
-  sSLFull = initSkyLocs(sSkyFull);
-  sSLCheap = initSkyLocs(sSkyCheap);
   sFL = {glGetUniformLocation(sFxProg, "uVP"), glGetUniformLocation(sFxProg, "uCam"),
          glGetUniformLocation(sFxProg, "uFogD"), glGetUniformLocation(sFxProg, "uTime"),
          glGetUniformLocation(sFxProg, "uMode")};
-  sWtLFull = initWaterLocs(sWaterFull);
-  sWtLCheap = initWaterLocs(sWaterCheap);
   sTL = {glGetUniformLocation(sTintProg, "uCol")};
   glGenBuffers(12, sStreamVbos);
   glGenBuffers(1, &sWaterVbo);
@@ -809,47 +826,14 @@ static Vtx midVtx(const Vtx& a, const Vtx& b) {
 
 static void addRaw(Model& mdl, MeshBuilder& b, int tex);
 
-static void addWarped(Model& mdl, MeshBuilder& b, int tex) {
-  std::vector<Vtx> V(b.v.begin(), b.v.end());
-  std::vector<uint32_t> I;
-  I.reserve(b.idx.size());
-  if (gWarp->maxEdge) {
-    std::unordered_map<uint64_t, uint32_t> mids;
-    auto needs = [&](uint32_t i, uint32_t j, float& L2) {
-      float dx = V[i].x - V[j].x, dz = V[i].z - V[j].z;
-      L2 = dx * dx + dz * dz;
-      float m = gWarp->maxEdge((V[i].x + V[j].x) * 0.5f, (V[i].z + V[j].z) * 0.5f);
-      return L2 > m * m;
-    };
-    auto midOf = [&](uint32_t i, uint32_t j) {
-      uint64_t k = i < j ? ((uint64_t)i << 32 | j) : ((uint64_t)j << 32 | i);
-      auto it = mids.find(k);
-      if (it != mids.end()) return it->second;
-      V.push_back(midVtx(V[i], V[j]));
-      uint32_t n = (uint32_t)V.size() - 1;
-      mids[k] = n;
-      return n;
-    };
-    std::function<void(uint32_t, uint32_t, uint32_t, int)> split = [&](uint32_t a, uint32_t c1, uint32_t c2, int depth) {
-      float l0, l1, l2;
-      bool n0 = needs(a, c1, l0), n1 = needs(c1, c2, l1), n2 = needs(c2, a, l2);
-      if (depth > 14 || !(n0 || n1 || n2)) { I.push_back(a); I.push_back(c1); I.push_back(c2); return; }
-      float best = -1;
-      int e = 0;
-      if (n0 && l0 > best) { best = l0; e = 0; }
-      if (n1 && l1 > best) { best = l1; e = 1; }
-      if (n2 && l2 > best) { best = l2; e = 2; }
-      if (e == 0) { uint32_t m = midOf(a, c1); split(a, m, c2, depth + 1); split(m, c1, c2, depth + 1); }
-      else if (e == 1) { uint32_t m = midOf(c1, c2); split(c1, m, a, depth + 1); split(m, c2, a, depth + 1); }
-      else { uint32_t m = midOf(c2, a); split(c2, m, c1, depth + 1); split(m, a, c1, depth + 1); }
-    };
-    for (size_t t = 0; t + 2 < b.idx.size(); t += 3) split(b.idx[t], b.idx[t + 1], b.idx[t + 2], 0);
-  } else {
-    for (uint16_t i : b.idx) I.push_back(i);
+static void warpVertexArray(Vtx* data, size_t count) {
+  if (gWarp->warpVerts) {
+    gWarp->warpVerts(data, count, gWarp->user);
+    return;
   }
-  // bend onto the height field; normals by the inverse transpose of the warp's Jacobian
   const float e = 0.5f;
-  for (Vtx& v : V) {
+  for (size_t i = 0; i < count; i++) {
+    Vtx& v = data[i];
     float h = gWarp->h(v.x, v.z);
     float nx = v.nx / 127.f, ny = v.ny / 127.f, nz = v.nz / 127.f;
     if (std::fabs(ny) > 0.01f) {
@@ -861,6 +845,79 @@ static void addWarped(Model& mdl, MeshBuilder& b, int tex) {
     }
     v.y += h;
   }
+}
+
+static void addWarped(Model& mdl, MeshBuilder& b, int tex) {
+  // Fast path: no subdivision and no detail split (e.g. props) -> warp in-place and upload directly
+  if (!gWarp->maxEdge && gWarp->detailEdge <= 0) {
+    warpVertexArray(b.v.data(), b.v.size());
+    gWarpStats.tris += (long)b.idx.size() / 3;
+    addRaw(mdl, b, tex);
+    return;
+  }
+  std::vector<Vtx> V(b.v.begin(), b.v.end());
+  std::vector<uint32_t> I;
+  I.reserve(b.idx.size());
+  if (gWarp->maxEdge) {
+    const float minM2 = gWarp->minMaxEdge * gWarp->minMaxEdge;
+    bool anySplit = false;
+    if (minM2 > 0) {
+      for (size_t t = 0; t + 2 < b.idx.size(); t += 3) {
+        const Vtx& a = V[b.idx[t]]; const Vtx& c1 = V[b.idx[t + 1]]; const Vtx& c2 = V[b.idx[t + 2]];
+        float d0 = (a.x - c1.x) * (a.x - c1.x) + (a.z - c1.z) * (a.z - c1.z);
+        float d1 = (c1.x - c2.x) * (c1.x - c2.x) + (c1.z - c2.z) * (c1.z - c2.z);
+        float d2 = (c2.x - a.x) * (c2.x - a.x) + (c2.z - a.z) * (c2.z - a.z);
+        if (d0 > minM2 || d1 > minM2 || d2 > minM2) { anySplit = true; break; }
+      }
+    } else {
+      anySplit = true;
+    }
+    if (!anySplit) {
+      for (uint16_t i : b.idx) I.push_back(i);
+    } else {
+      struct Splitter {
+        std::vector<Vtx>& V;
+        std::vector<uint32_t>& I;
+        std::unordered_map<uint64_t, uint32_t> mids;
+        float minM2;
+        bool needs(uint32_t i, uint32_t j, float& L2) {
+          float dx = V[i].x - V[j].x, dz = V[i].z - V[j].z;
+          L2 = dx * dx + dz * dz;
+          if (minM2 > 0 && L2 <= minM2) return false;
+          float m = gWarp->maxEdge((V[i].x + V[j].x) * 0.5f, (V[i].z + V[j].z) * 0.5f);
+          return L2 > m * m;
+        }
+        uint32_t midOf(uint32_t i, uint32_t j) {
+          uint64_t k = i < j ? ((uint64_t)i << 32 | j) : ((uint64_t)j << 32 | i);
+          auto it = mids.find(k);
+          if (it != mids.end()) return it->second;
+          V.push_back(midVtx(V[i], V[j]));
+          uint32_t n = (uint32_t)V.size() - 1;
+          mids[k] = n;
+          return n;
+        }
+        void split(uint32_t a, uint32_t c1, uint32_t c2, int depth) {
+          float l0, l1, l2;
+          bool n0 = needs(a, c1, l0), n1 = needs(c1, c2, l1), n2 = needs(c2, a, l2);
+          if (depth > 14 || !(n0 || n1 || n2)) { I.push_back(a); I.push_back(c1); I.push_back(c2); return; }
+          float best = -1;
+          int e = 0;
+          if (n0 && l0 > best) { best = l0; e = 0; }
+          if (n1 && l1 > best) { best = l1; e = 1; }
+          if (n2 && l2 > best) { best = l2; e = 2; }
+          if (e == 0) { uint32_t m = midOf(a, c1); split(a, m, c2, depth + 1); split(m, c1, c2, depth + 1); }
+          else if (e == 1) { uint32_t m = midOf(c1, c2); split(c1, m, a, depth + 1); split(m, c2, a, depth + 1); }
+          else { uint32_t m = midOf(c2, a); split(c2, m, c1, depth + 1); split(m, a, c1, depth + 1); }
+        }
+      };
+      Splitter sp{V, I, {}, minM2};
+      for (size_t t = 0; t + 2 < b.idx.size(); t += 3) sp.split(b.idx[t], b.idx[t + 1], b.idx[t + 2], 0);
+    }
+  } else {
+    for (uint16_t i : b.idx) I.push_back(i);
+  }
+  // bend onto the height field; normals by the inverse transpose of the warp's Jacobian
+  warpVertexArray(V.data(), V.size());
   // split off tiny triangles (trim, ornaments, window frames...) so they can be skipped far away
   std::vector<uint32_t> D;
   if (gWarp->detailEdge > 0) {
@@ -880,20 +937,19 @@ static void addWarped(Model& mdl, MeshBuilder& b, int tex) {
   if (gWarp->detailEdge > 0) {
     gWarpStats.inTris += (long)b.idx.size() / 3;
     gWarpStats.byTex[tex & 15] += (long)(I.size() + D.size()) / 3;
-    auto mx = [&](uint32_t a, uint32_t c1, uint32_t c2) {
-      auto e = [&](uint32_t p, uint32_t q) { float x = V[p].x - V[q].x, y = V[p].y - V[q].y, z = V[p].z - V[q].z; return std::sqrt(x * x + y * y + z * z); };
-      return std::max(e(a, c1), std::max(e(c1, c2), e(c2, a)));
-    };
-    for (auto* L : {&I, &D})
-      for (size_t t = 0; t + 2 < L->size(); t += 3) {
-        float m = mx((*L)[t], (*L)[t + 1], (*L)[t + 2]);
-        gWarpStats.bySize[m < 0.5f ? 0 : m < 0.9f ? 1 : m < 2.f ? 2 : m < 5.f ? 3 : m < 10.f ? 4 : 5]++;
-      }
   }
   gWarpStats.detailTris += (long)D.size() / 3;
   // back to 16-bit meshes, splitting if the subdivision pushed past 65k vertices
+  if (D.empty() && V.size() <= 65000) {
+    b.v.swap(V);
+    b.idx.resize(I.size());
+    for (size_t i = 0; i < I.size(); i++) b.idx[i] = (uint16_t)I[i];
+    addRaw(mdl, b, tex);
+    return;
+  }
   std::vector<int32_t> remap(V.size(), -1);
   auto emit = [&](const std::vector<uint32_t>& ids, bool detail) {
+    if (ids.empty()) return;
     MeshBuilder out;
     std::vector<uint32_t> used;
     auto push = [&]() {

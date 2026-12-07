@@ -103,10 +103,10 @@ static bool discover(char* ipOut) {
   a.sin_port = htons(kDiscoverPort);
   a.sin_addr.s_addr = htonl(INADDR_BROADCAST);
   bool ok = false;
-  for (int tries = 0; tries < 3 && !ok; tries++) {
+  for (int tries = 0; tries < 2 && !ok; tries++) {
     if (sendto(s, "XTAXI?", 6, 0, (sockaddr*)&a, sizeof a) < 0) { say("broadcast send failed: %s", strerror(errno)); break; }
     pollfd p = {s, POLLIN, 0};
-    if (poll(&p, 1, 400) > 0) {
+    if (poll(&p, 1, 150) > 0) {
       char buf[64];
       sockaddr_in from;
       socklen_t fl = sizeof from;
@@ -253,7 +253,7 @@ static void ensureLoaded() {
   if (const char* e = getenv("XT_LAN_HOST")) snprintf(ip, sizeof ip, "%s", e);  // testing override
   bool haveServer = false;
   if (ip[0]) {
-    int s = connectTo(ip, kHttpPort, 1200);
+    int s = connectTo(ip, kHttpPort, 300);
     if (s >= 0) { close(s); haveServer = true; say("PC at %s (from xmas-taxi-lan.txt)", ip); }
     else say("PC %s from xmas-taxi-lan.txt not answering", ip);
   }
