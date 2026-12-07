@@ -112,11 +112,40 @@ struct LightPainter {
         uint8_t* d = &out[((size_t)j * w + i) * 4];
         d[0] = tm(r[s]); d[1] = tm(g[s]); d[2] = tm(b[s]); d[3] = (uint8_t)(saturate(ao[s]) * 255);
       }
-    glBindTexture(GL_TEXTURE_2D, tex);
-    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-    glTexSubImage2D(GL_TEXTURE_2D, 0, x0, z0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, out.data());
+    gfx::updateTextureArea(tex, x0, z0, w, h, out.data(), false);
   }
 };
+
+// Bucket point sprites into a 4x4 spatial grid so World::drawGlows can frustum/distance-cull them.
+static void packPointChunks(const std::vector<gfx::PointVtx>& in, std::vector<gfx::PointVtx>& out,
+                            std::vector<gfx::PointChunk>& chunks) {
+  static const int G = 4;
+  std::vector<gfx::PointVtx> buckets[G * G];
+  float mn = city::minCoord(), inv = G / (city::maxCoord() - mn);
+  for (const gfx::PointVtx& p : in) {
+    int gx = std::max(0, std::min(G - 1, (int)std::floor((p.x - mn) * inv)));
+    int gz = std::max(0, std::min(G - 1, (int)std::floor((p.z - mn) * inv)));
+    buckets[gz * G + gx].push_back(p);
+  }
+  out.clear();
+  out.reserve(in.size());
+  chunks.clear();
+  for (int b = 0; b < G * G; b++) {
+    if (buckets[b].empty()) continue;
+    gfx::PointChunk c;
+    c.first = (int)out.size();
+    c.count = (int)buckets[b].size();
+    c.bmin = V3(1e9f, 1e9f, 1e9f);
+    c.bmax = V3(-1e9f, -1e9f, -1e9f);
+    for (const gfx::PointVtx& p : buckets[b]) {
+      float r = p.size * 0.5f;
+      c.bmin = V3(std::min(c.bmin.x, p.x - r), std::min(c.bmin.y, p.y - r), std::min(c.bmin.z, p.z - r));
+      c.bmax = V3(std::max(c.bmax.x, p.x + r), std::max(c.bmax.y, p.y + r), std::max(c.bmax.z, p.z + r));
+      out.push_back(p);
+    }
+    chunks.push_back(c);
+  }
+}
 
 namespace {
 
@@ -1502,10 +1531,13 @@ struct Gen {
         if (w.node[i][j]) lm.blob(line(i), line(j), 18.f, C4(120, 120, 200), 0.12f);
 
     w.lightmap = lm.upload();
-    w.glowSteady = gfx::makePointBuffer(steady);
-    w.glowSteadyN = (int)steady.size();
-    w.glowTwinkle = gfx::makePointBuffer(twinkle);
-    w.glowTwinkleN = (int)twinkle.size();
+    std::vector<gfx::PointVtx> packed;
+    packPointChunks(steady, packed, w.glowSteadyChunks);
+    w.glowSteady = gfx::makePointBuffer(packed);
+    w.glowSteadyN = (int)packed.size();
+    packPointChunks(twinkle, packed, w.glowTwinkleChunks);
+    w.glowTwinkle = gfx::makePointBuffer(packed);
+    w.glowTwinkleN = (int)packed.size();
   }
 };
 
@@ -1892,7 +1924,11 @@ void World::rebuildProps(int) {
   // trees) on every hit was the cabinet's crash stutter.
   const int NB = kBlocks * kBlocks;
   blockProps.assign(NB, {});
-  for (int i = 0; i < (int)props.size(); i++) blockProps[props[i].block].push_back(i);
+  blockDead.assign(NB, 0);
+  for (int i = 0; i < (int)props.size(); i++) {
+    blockProps[props[i].block].push_back(i);
+    if (!props[i].alive) blockDead[props[i].block]++;
+  }
   propModels.resize(NB);
   propModelsLow.resize(NB);
   for (int lod = 0; lod < 2; lod++) {
@@ -1929,18 +1965,26 @@ void World::rebuildProps(int) {
 static V3 sCamEye;  // set by World::draw
 
 void World::drawProps() const {
-  const float lodD = gfx::gQ.propLodDist;
+  const float lodD2 = gfx::gQ.propLodDist * gfx::gQ.propLodDist;
+  const float dd2 = gfx::gQ.drawDist * gfx::gQ.drawDist;
   for (int k = 0; k < (int)blockProps.size(); k++) {
     if (blockProps[k].empty()) continue;
-    // level of detail per block, from the near batch's bounds
+    // level of detail + distance cull per block, from the near batch's bounds
     const Model& nearM = propModels[k];
     float dx = std::max(0.f, std::max(nearM.bmin.x - sCamEye.x, sCamEye.x - nearM.bmax.x));
     float dz = std::max(0.f, std::max(nearM.bmin.z - sCamEye.z, sCamEye.z - nearM.bmax.z));
-    int lod = dx * dx + dz * dz > lodD * lodD ? 1 : 0;
+    float d2 = dx * dx + dz * dz;
+    if (d2 > dd2) continue;
+    int lod = d2 > lodD2 ? 1 : 0;
     const Model& m = lod ? propModelsLow[k] : nearM;
+    const bool allAlive = blockDead[k] == 0;
     for (int part = 0; part < (int)m.parts.size(); part++) {
       const Mesh& mesh = m.parts[part];
       if (!gfx::meshVisible(mesh)) continue;
+      if (allAlive) {
+        gfx::drawMesh(mesh, M4::identity());
+        continue;
+      }
       // draw runs of consecutive living props in one call each
       int runFirst = -1, runEnd = -1;
       for (int i : blockProps[k]) {
@@ -1987,20 +2031,24 @@ void World::rebuildPropGlows() {
     g.insert(g.end(), propGlowAll.begin() + p.glowFirst, propGlowAll.begin() + p.glowFirst + p.glowN);
     tw.insert(tw.end(), propTwAll.begin() + p.twFirst, propTwAll.begin() + p.twFirst + p.twN);
   }
+  std::vector<gfx::PointVtx> gPacked, twPacked;
+  packPointChunks(g, gPacked, propGlowChunks);
+  packPointChunks(tw, twPacked, propTwinkleChunks);
   if (!propGlow) glGenBuffers(1, &propGlow);
   glBindBuffer(GL_ARRAY_BUFFER, propGlow);
-  glBufferData(GL_ARRAY_BUFFER, g.size() * sizeof(gfx::PointVtx), g.data(), GL_DYNAMIC_DRAW);
-  propGlowN = (int)g.size();
+  glBufferData(GL_ARRAY_BUFFER, gPacked.size() * sizeof(gfx::PointVtx), gPacked.data(), GL_DYNAMIC_DRAW);
+  propGlowN = (int)gPacked.size();
   if (!propTwinkle) glGenBuffers(1, &propTwinkle);
   glBindBuffer(GL_ARRAY_BUFFER, propTwinkle);
-  glBufferData(GL_ARRAY_BUFFER, tw.size() * sizeof(gfx::PointVtx), tw.data(), GL_DYNAMIC_DRAW);
-  propTwinkleN = (int)tw.size();
+  glBufferData(GL_ARRAY_BUFFER, twPacked.size() * sizeof(gfx::PointVtx), twPacked.data(), GL_DYNAMIC_DRAW);
+  propTwinkleN = (int)twPacked.size();
 }
 
 void World::setPropAlive(int i, bool alive) {
   Prop& p = props[i];
   if (p.alive == alive) return;
   p.alive = alive;
+  if (p.block >= 0 && p.block < (int)blockDead.size()) blockDead[p.block] += alive ? -1 : 1;
   if (p.glowN || p.twN) rebuildPropGlows();
   if (p.type == PROP_LAMP) {  // the street light pool goes dark (or comes back)
     V3 h = lampHead(p);
@@ -2046,6 +2094,15 @@ void World::buildGrid() {
     cellRange(rp.c.z - rad, rp.c.z + rad, j0, j1);
     for (int j = j0; j <= j1; j++) for (int i = i0; i <= i1; i++) gridRamps[i][j].push_back(k);
   }
+  // Pre-bake smooth terrain heightfield for fast bilinear runtime lookups
+  terrainLut.resize(kTerrainN * kTerrainN);
+  const float span = kGrid * gridCell;
+  const float step = span / (kTerrainN - 1);
+  for (int j = 0; j < kTerrainN; j++) {
+    float z = gridOrigin + j * step;
+    for (int i = 0; i < kTerrainN; i++)
+      terrainLut[j * kTerrainN + i] = terrainExact(gridOrigin + i * step, z);
+  }
   groundGridReady = true;
 }
 
@@ -2060,7 +2117,7 @@ static float townHills(float x, float z) {
   return 5.f * (1.f + s);  // 0..~10 m, slopes up to ~11%
 }
 
-float World::terrain(float x, float z) const {
+float World::terrainExact(float x, float z) const {
   float h = townHills(x, z);
   for (const FlatZone& f : flatZones) {
     float d = std::max(std::fabs(x - f.x), std::fabs(z - f.z));
@@ -2079,6 +2136,23 @@ float World::terrain(float x, float z) const {
   float hw = (blockMax(kRiverCol) - blockMin(kRiverCol)) * 0.5f + kRoadW + 1.f;
   h *= smooth01(0.f, 55.f, std::fabs(x - rc) - hw);
   return h;
+}
+
+float World::terrain(float x, float z) const {
+  if (groundGridReady) {
+    const float invStep = (kTerrainN - 1) / (kGrid * gridCell);
+    float fx = (x - gridOrigin) * invStep, fz = (z - gridOrigin) * invStep;
+    int ix = (int)std::floor(fx), iz = (int)std::floor(fz);
+    if (ix >= 0 && iz >= 0 && ix < kTerrainN - 1 && iz < kTerrainN - 1) {
+      float tx = fx - ix, tz = fz - iz;
+      const float* row0 = &terrainLut[iz * kTerrainN + ix];
+      const float* row1 = row0 + kTerrainN;
+      float h0 = row0[0] + (row0[1] - row0[0]) * tx;
+      float h1 = row1[0] + (row1[1] - row1[0]) * tx;
+      return h0 + (h1 - h0) * tz;
+    }
+  }
+  return terrainExact(x, z);
 }
 
 float World::groundHeight(float x, float z) const {
@@ -2222,8 +2296,8 @@ void World::draw(const gfx::Camera& cam, const gfx::Env& env) const {
 }
 
 void World::drawGlows(const gfx::Camera& cam, const gfx::Env& env) const {
-  gfx::drawPointBuffer(cam, env, glowSteady, glowSteadyN, true, 0.f);
-  gfx::drawPointBuffer(cam, env, propGlow, propGlowN, true, 0.f);
-  gfx::drawPointBuffer(cam, env, glowTwinkle, glowTwinkleN, true, 1.f);
-  gfx::drawPointBuffer(cam, env, propTwinkle, propTwinkleN, true, 1.f);
+  gfx::drawPointChunks(cam, env, glowSteady, glowSteadyChunks.data(), (int)glowSteadyChunks.size(), true, 0.f);
+  gfx::drawPointChunks(cam, env, propGlow, propGlowChunks.data(), (int)propGlowChunks.size(), true, 0.f);
+  gfx::drawPointChunks(cam, env, glowTwinkle, glowTwinkleChunks.data(), (int)glowTwinkleChunks.size(), true, 1.f);
+  gfx::drawPointChunks(cam, env, propTwinkle, propTwinkleChunks.data(), (int)propTwinkleChunks.size(), true, 1.f);
 }

@@ -193,11 +193,67 @@ namespace gfx {
 
 static GLuint sTex[TEX_COUNT];
 static GLuint sWorldProg, sPointProg, sSkyProg, sFxProg, sTintProg, sWaterProg;
-static GLuint sWorldFull, sSkyFull, sWaterFull, sWorldCheap, sSkyCheap, sWaterCheap, sWorldStatic;
-static GLuint sStreamVbo, sSkyVbo, sSkyIbo, sQuadVbo;
+static GLuint sWorldFull, sSkyFull, sWaterFull, sWorldCheap, sWorldCheapUntex, sSkyCheap, sWaterCheap, sWorldStatic, sWorldStaticUntex;
+static GLuint sStreamVbos[12];
+static int sStreamIdx = 0;
+static GLuint nextStreamVbo() {
+  GLuint v = sStreamVbos[sStreamIdx];
+  sStreamIdx = (sStreamIdx + 1) % 12;
+  return v;
+}
+static GLuint sSkyVbo, sSkyIbo, sQuadVbo, sWaterVbo;
+static float sWaterX0 = 0, sWaterZ0 = 0, sWaterX1 = 0, sWaterZ1 = 0, sWaterY = 0;
+static int sWaterSegs = 0;
 static int sSkyCount;
 static const Camera* sCam;
 static const Env* sEnv;
+
+struct WorldLocs {
+  GLuint prog = 0;
+  GLint vp = -1, model = -1, cam = -1, moonDir = -1, moonCol = -1, skyAmb = -1, gndAmb = -1, fogCol = -1, fogD = -1;
+  GLint lmOrigin = -1, lmInv = -1, tex = -1, lm = -1;
+  uint32_t stamp = 0;
+};
+struct PointLocs { GLint vp = -1, cam = -1, proj = -1, time = -1, twinkle = -1, fogD = -1, maxPt = -1; };
+struct SkyLocs { GLint vp = -1, cam = -1, moonDir = -1, fogCol = -1; };
+struct FxLocs { GLint vp = -1, cam = -1, fogD = -1, time = -1, mode = -1; };
+struct WaterLocs { GLint vp = -1, cam = -1, moonDir = -1, fogCol = -1, fogD = -1, time = -1, lmOrigin = -1, lmInv = -1, bank = -1, lm = -1, riv = -1; };
+struct TintLocs { GLint col = -1; };
+
+static WorldLocs sWLFull, sWLCheap, sWLCheapUntex, sWLStatic, sWLStaticUntex;
+static PointLocs sPL;
+static SkyLocs sSLFull, sSLCheap;
+static FxLocs sFL;
+static WaterLocs sWtLFull, sWtLCheap;
+static TintLocs sTL;
+
+static WorldLocs initWorldLocs(GLuint p) {
+  WorldLocs l;
+  l.prog = p;
+  l.vp = glGetUniformLocation(p, "uVP");
+  l.model = glGetUniformLocation(p, "uModel");
+  l.cam = glGetUniformLocation(p, "uCam");
+  l.moonDir = glGetUniformLocation(p, "uMoonDir");
+  l.moonCol = glGetUniformLocation(p, "uMoonCol");
+  l.skyAmb = glGetUniformLocation(p, "uSkyAmb");
+  l.gndAmb = glGetUniformLocation(p, "uGndAmb");
+  l.fogCol = glGetUniformLocation(p, "uFogCol");
+  l.fogD = glGetUniformLocation(p, "uFogD");
+  l.lmOrigin = glGetUniformLocation(p, "uLMOrigin");
+  l.lmInv = glGetUniformLocation(p, "uLMInv");
+  l.tex = glGetUniformLocation(p, "uTex");
+  l.lm = glGetUniformLocation(p, "uLM");
+  return l;
+}
+static SkyLocs initSkyLocs(GLuint p) {
+  return {glGetUniformLocation(p, "uVP"), glGetUniformLocation(p, "uCam"), glGetUniformLocation(p, "uMoonDir"), glGetUniformLocation(p, "uFogCol")};
+}
+static WaterLocs initWaterLocs(GLuint p) {
+  return {glGetUniformLocation(p, "uVP"), glGetUniformLocation(p, "uCam"), glGetUniformLocation(p, "uMoonDir"),
+          glGetUniformLocation(p, "uFogCol"), glGetUniformLocation(p, "uFogD"), glGetUniformLocation(p, "uTime"),
+          glGetUniformLocation(p, "uLMOrigin"), glGetUniformLocation(p, "uLMInv"), glGetUniformLocation(p, "uBank"),
+          glGetUniformLocation(p, "uLM"), glGetUniformLocation(p, "uRiv")};
+}
 
 static GLuint compile(GLenum type, const char* src) {
   GLuint s = glCreateShader(type);
@@ -275,14 +331,12 @@ varying vec4 vCol;
 void main() {
   vec4 cp = uVP * vec4(aPosSize.xyz, 1.0);
   gl_Position = cp;
-  gl_PointSize = clamp(aPosSize.w * uProj / max(cp.w, 0.2), 1.0, uMaxPt);
-  float tw = mix(1.0, 0.35 + 0.65 * (0.5 + 0.5 * sin(uTime * 2.7 + aSeed * 37.0)), uTwinkle);
-  float d = length(aPosSize.xyz - uCam) * uFogD;
-  float fog = exp(-d * d);
-  vCol = aCol * vec4(1.0, 1.0, 1.0, tw * fog);
-  // sub-pixel points: fade instead of shimmering
-  vCol.a *= clamp(aPosSize.w * uProj / max(cp.w, 0.2), 0.0, 1.0);
-  vCol.a *= smoothstep(0.6, 3.5, cp.w);  // don't let flakes/spray blob over the lens
+  float px = aPosSize.w * uProj / max(cp.w, 0.2);
+  gl_PointSize = clamp(px, 1.0, uMaxPt);
+  float tw = uTwinkle > 0.0 ? mix(1.0, 0.35 + 0.65 * (0.5 + 0.5 * sin(uTime * 2.7 + aSeed * 37.0)), uTwinkle) : 1.0;
+  vec3 rel = aPosSize.xyz - uCam;
+  float fog = exp(-dot(rel, rel) * uFogD * uFogD);
+  vCol = aCol * vec4(1.0, 1.0, 1.0, tw * fog * clamp(px, 0.0, 1.0) * smoothstep(0.6, 3.5, cp.w));
 })";
 
 static const char* kPointFS = R"(
@@ -292,7 +346,8 @@ void main() {
   vec2 p = gl_PointCoord * 2.0 - 1.0;
   float d = dot(p, p);
   float a = max(1.0 - d, 0.0);
-  a = a * a * 0.7 + smoothstep(0.25, 0.0, d) * 0.6;
+  float core = max(1.0 - d * 4.0, 0.0);
+  a = a * a * 0.7 + core * core * 0.6;
   gl_FragColor = vec4(vCol.rgb, vCol.a * a);
 })";
 
@@ -333,8 +388,8 @@ uniform mat4 uVP; uniform vec3 uCam; uniform float uFogD;
 varying vec2 vUV; varying vec4 vCol;
 void main() {
   vUV = aUV; vCol = aCol;
-  float d = length(aPos - uCam) * uFogD;
-  vCol.a *= exp(-d * d);
+  vec3 rel = aPos - uCam;
+  vCol.a *= exp(-dot(rel, rel) * uFogD * uFogD);
   gl_Position = uVP * vec4(aPos, 1.0);
 })";
 
@@ -429,8 +484,7 @@ void main() {
   float rim = 1.0 - max(dot(n, normalize(-rel)), 0.0);
   vDirect = uMoonCol * max(dot(n, uMoonDir), 0.0) + uSkyAmb * rim * rim * rim * 0.35;
   vLmK = vHf * (0.55 + 0.45 * max(n.y, 0.0)) * 1.6;
-  float d = length(rel) * uFogD;
-  vFog = 1.0 - exp(-d * d);
+  vFog = 1.0 - exp(-dot(rel, rel) * uFogD * uFogD);
   gl_Position = uVP * wp;
 })";
 static const char* kWorldCheapFS = R"(
@@ -481,6 +535,52 @@ void main() {
   vec3 c = alb * light * (1.0 - em) + alb * em * 1.7;
   gl_FragColor = vec4(mix(c, uFogCol, vK.z), 1.0);
 })";
+
+// Untextured (TEX_WHITE) cheap variants: skip uTex sample and unlit mix (cuts texture fetches in half on Mali).
+static const char* kWorldCheapUntexVS = R"(
+attribute vec3 aPos; attribute vec4 aNrm; attribute vec4 aCol;
+uniform mat4 uVP, uModel; uniform vec3 uCam, uMoonDir, uMoonCol, uSkyAmb, uGndAmb; uniform vec2 uLMOrigin, uLMInv; uniform float uFogD;
+varying vec4 vCol; varying vec2 vLM; varying vec3 vAmb; varying vec3 vDirect; varying vec3 vK;
+void main() {
+  vec4 wp = uModel * vec4(aPos, 1.0);
+  vec3 n = normalize((uModel * vec4(aNrm.xyz, 0.0)).xyz);
+  vec3 rel = wp.xyz - uCam;
+  vCol = aCol;
+  vLM = (wp.xz - uLMOrigin) * uLMInv;
+  float hf = clamp(1.0 - wp.y * 0.16, 0.0, 1.0);
+  vAmb = mix(uGndAmb, uSkyAmb, n.y * 0.5 + 0.5);
+  float rim = 1.0 - max(dot(n, normalize(-rel)), 0.0);
+  vDirect = uMoonCol * max(dot(n, uMoonDir), 0.0) + uSkyAmb * rim * rim * rim * 0.35;
+  float d2 = dot(rel, rel) * uFogD * uFogD;
+  vK = vec3(hf, hf * (0.55 + 0.45 * max(n.y, 0.0)) * 1.6, 1.0 - exp(-d2));
+  gl_Position = uVP * wp;
+})";
+static const char* kWorldStaticUntexVS = R"(
+attribute vec3 aPos; attribute vec4 aNrm; attribute vec4 aCol;
+uniform mat4 uVP; uniform vec3 uCam, uMoonDir, uMoonCol, uSkyAmb, uGndAmb; uniform vec2 uLMOrigin, uLMInv; uniform float uFogD;
+varying vec4 vCol; varying vec2 vLM; varying vec3 vAmb; varying vec3 vDirect; varying vec3 vK;
+void main() {
+  vec3 n = aNrm.xyz;
+  vCol = aCol;
+  vLM = (aPos.xz - uLMOrigin) * uLMInv;
+  float hf = clamp(1.0 - aPos.y * 0.16, 0.0, 1.0);
+  vAmb = mix(uGndAmb, uSkyAmb, n.y * 0.5 + 0.5);
+  vDirect = uMoonCol * max(dot(n, uMoonDir), 0.0);
+  vec3 rel = aPos - uCam;
+  float d2 = dot(rel, rel) * uFogD * uFogD;
+  vK = vec3(hf, hf * (0.55 + 0.45 * max(n.y, 0.0)) * 1.6, 1.0 - exp(-d2));
+  gl_Position = uVP * vec4(aPos, 1.0);
+})";
+static const char* kWorldUntexFS = R"(
+precision mediump float;
+uniform sampler2D uLM; uniform vec3 uFogCol;
+varying vec4 vCol; varying vec2 vLM; varying vec3 vAmb; varying vec3 vDirect; varying vec3 vK;
+void main() {
+  vec4 lm = texture2D(uLM, vLM);
+  vec3 light = vAmb * mix(1.0, lm.a, vK.x) + vDirect + lm.rgb * vK.y;
+  vec3 c = vCol.rgb * (light * (1.0 - vCol.a) + vCol.a * 1.7);
+  gl_FragColor = vec4(mix(c, uFogCol, vK.z), 1.0);
+})";
 static const char* kSkyCheapVS = R"(
 attribute vec3 aPos;
 uniform mat4 uVP; uniform vec3 uCam, uMoonDir, uFogCol;
@@ -510,11 +610,11 @@ uniform mat4 uVP; uniform vec3 uCam; uniform float uFogD;
 varying vec3 vWP; varying float vFres; varying float vFog;
 void main() {
   vWP = aPos;
-  vec3 v = normalize(uCam - aPos);
+  vec3 rel = uCam - aPos;
+  vec3 v = normalize(rel);
   float f = 1.0 - max(v.y, 0.0);
   vFres = 0.04 + 0.96 * f * f * f * f * f;
-  float d = length(uCam - aPos) * uFogD;
-  vFog = 1.0 - exp(-d * d);
+  vFog = 1.0 - exp(-dot(rel, rel) * uFogD * uFogD);
   gl_Position = uVP * vec4(aPos, 1.0);
 })";
 static const char* kWaterCheapFS = R"(
@@ -576,6 +676,21 @@ GLuint makeTexture(int w, int h, const uint8_t* rgba, bool mips, bool repeat) {
   return t;
 }
 
+void updateTextureArea(GLuint tex, int x, int y, int w, int h, const uint8_t* rgba, bool opaque) {
+  glBindTexture(GL_TEXTURE_2D, tex);
+  if (gQ.tex16) {
+    std::vector<uint8_t> px;
+    to16(rgba, w, h, opaque, px);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 2);
+    if (opaque) glTexSubImage2D(GL_TEXTURE_2D, 0, x, y, w, h, GL_RGB, GL_UNSIGNED_SHORT_5_6_5, px.data());
+    else glTexSubImage2D(GL_TEXTURE_2D, 0, x, y, w, h, GL_RGBA, GL_UNSIGNED_SHORT_4_4_4_4, px.data());
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+  } else {
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, x, y, w, h, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+  }
+}
+
 GLuint makeAlphaTexture(int w, int h, const uint8_t* a) {
   GLuint t;
   glGenTextures(1, &t);
@@ -610,7 +725,9 @@ bool init() {
   double t0 = clkSec();
   sWorldProg = sWorldFull = makeProgram(kWorldVS, kWorldFS, {"aPos", "aNrm", "aCol", "aUV"});
   sWorldCheap = makeProgram(kWorldCheapVS, kWorldCheapFS, {"aPos", "aNrm", "aCol", "aUV"});
+  sWorldCheapUntex = makeProgram(kWorldCheapUntexVS, kWorldUntexFS, {"aPos", "aNrm", "aCol"});
   sWorldStatic = makeProgram(kWorldStaticVS, kWorldStaticFS, {"aPos", "aNrm", "aCol", "aUV"});
+  sWorldStaticUntex = makeProgram(kWorldStaticUntexVS, kWorldUntexFS, {"aPos", "aNrm", "aCol"});
   sSkyCheap = makeProgram(kSkyCheapVS, kSkyCheapFS, {"aPos"});
   sWaterCheap = makeProgram(kWaterCheapVS, kWaterCheapFS, {"aPos"});
   sPointProg = makeProgram(kPointVS, kPointFS, {"aPosSize", "aCol", "aSeed"});
@@ -618,7 +735,25 @@ bool init() {
   sFxProg = makeProgram(kFxVS, kFxFS, {"aPos", "aUV", "aCol"});
   sWaterProg = sWaterFull = makeProgram(kWaterVS, kWaterFS, {"aPos"});
   sTintProg = makeProgram(kTintVS, kTintFS, {"aPos"});
-  glGenBuffers(1, &sStreamVbo);
+  sWLFull = initWorldLocs(sWorldFull);
+  sWLCheap = initWorldLocs(sWorldCheap);
+  sWLCheapUntex = initWorldLocs(sWorldCheapUntex);
+  sWLStatic = initWorldLocs(sWorldStatic);
+  sWLStaticUntex = initWorldLocs(sWorldStaticUntex);
+  sPL = {glGetUniformLocation(sPointProg, "uVP"), glGetUniformLocation(sPointProg, "uCam"),
+         glGetUniformLocation(sPointProg, "uProj"), glGetUniformLocation(sPointProg, "uTime"),
+         glGetUniformLocation(sPointProg, "uTwinkle"), glGetUniformLocation(sPointProg, "uFogD"),
+         glGetUniformLocation(sPointProg, "uMaxPt")};
+  sSLFull = initSkyLocs(sSkyFull);
+  sSLCheap = initSkyLocs(sSkyCheap);
+  sFL = {glGetUniformLocation(sFxProg, "uVP"), glGetUniformLocation(sFxProg, "uCam"),
+         glGetUniformLocation(sFxProg, "uFogD"), glGetUniformLocation(sFxProg, "uTime"),
+         glGetUniformLocation(sFxProg, "uMode")};
+  sWtLFull = initWaterLocs(sWaterFull);
+  sWtLCheap = initWaterLocs(sWaterCheap);
+  sTL = {glGetUniformLocation(sTintProg, "uCol")};
+  glGenBuffers(12, sStreamVbos);
+  glGenBuffers(1, &sWaterVbo);
   printf("[boot]   shaders               %5.2f s\n", clkSec() - t0);
 
   // sky sphere
@@ -832,33 +967,50 @@ bool Camera::visible(V3 mn, V3 mx) const {
 }
 
 // ---------------------------------------------------------------- drawing
-static void u3(GLuint p, const char* n, V3 v) { glUniform3f(glGetUniformLocation(p, n), v.x, v.y, v.z); }
-static void u1(GLuint p, const char* n, float v) { glUniform1f(glGetUniformLocation(p, n), v); }
-static void um(GLuint p, const char* n, const M4& m) { glUniformMatrix4fv(glGetUniformLocation(p, n), 1, GL_FALSE, m.m); }
+static void u3(GLint loc, V3 v) { if (loc >= 0) glUniform3f(loc, v.x, v.y, v.z); }
+static void u1(GLint loc, float v) { if (loc >= 0) glUniform1f(loc, v); }
+static void um(GLint loc, const M4& m) { if (loc >= 0) glUniformMatrix4fv(loc, 1, GL_FALSE, m.m); }
 
-static GLint sWorldModelLoc;
+static bool sStaticGeo = false;
+static uint32_t sWorldStamp = 0;
+static WorldLocs* sCurWL = nullptr;
+static int sBoundTex = -1;
+static GLuint sBoundVbo = 0, sBoundIbo = 0;
+
+static void useWorldProgram(bool untex) {
+  WorldLocs* wl = &sWLFull;
+  if (gQ.cheapShaders) {
+    if (sStaticGeo && gQ.leanStatic) wl = untex ? &sWLStaticUntex : &sWLStatic;
+    else wl = untex ? &sWLCheapUntex : &sWLCheap;
+  }
+  if (wl == sCurWL) return;
+  sCurWL = wl;
+  glUseProgram(wl->prog);
+  if (wl->stamp != sWorldStamp) {
+    wl->stamp = sWorldStamp;
+    um(wl->vp, sCam->vp);
+    u3(wl->cam, sCam->eye);
+    u3(wl->moonDir, sEnv->moonDir);
+    u3(wl->moonCol, sEnv->moonCol);
+    u3(wl->skyAmb, sEnv->skyAmb);
+    u3(wl->gndAmb, sEnv->groundAmb);
+    u3(wl->fogCol, sEnv->fogCol);
+    u1(wl->fogD, sEnv->fogDensity);
+    if (wl->lmOrigin >= 0) glUniform2f(wl->lmOrigin, sEnv->lmOrigin.x, sEnv->lmOrigin.y);
+    if (wl->lmInv >= 0) glUniform2f(wl->lmInv, sEnv->lmInvSize.x, sEnv->lmInvSize.y);
+    if (wl->tex >= 0) glUniform1i(wl->tex, 0);
+    if (wl->lm >= 0) glUniform1i(wl->lm, 1);
+  }
+}
 
 void beginWorld(const Camera& cam, const Env& env, bool staticGeo) {
   sCam = &cam; sEnv = &env;
-  GLuint prog = sWorldProg;
-  if (staticGeo && gQ.cheapShaders && gQ.leanStatic && sWorldStatic) {
-    prog = sWorldStatic;
-  }
-  const GLuint sWorldProg = prog;  // (shadows the global for the uniform setup below)
-  glUseProgram(sWorldProg);
-  um(sWorldProg, "uVP", cam.vp);
-  u3(sWorldProg, "uCam", cam.eye);
-  u3(sWorldProg, "uMoonDir", env.moonDir);
-  u3(sWorldProg, "uMoonCol", env.moonCol);
-  u3(sWorldProg, "uSkyAmb", env.skyAmb);
-  u3(sWorldProg, "uGndAmb", env.groundAmb);
-  u3(sWorldProg, "uFogCol", env.fogCol);
-  u1(sWorldProg, "uFogD", env.fogDensity);
-  glUniform2f(glGetUniformLocation(sWorldProg, "uLMOrigin"), env.lmOrigin.x, env.lmOrigin.y);
-  glUniform2f(glGetUniformLocation(sWorldProg, "uLMInv"), env.lmInvSize.x, env.lmInvSize.y);
-  glUniform1i(glGetUniformLocation(sWorldProg, "uTex"), 0);
-  glUniform1i(glGetUniformLocation(sWorldProg, "uLM"), 1);
-  sWorldModelLoc = glGetUniformLocation(sWorldProg, "uModel");
+  sStaticGeo = staticGeo;
+  sWorldStamp++;
+  sCurWL = nullptr;
+  sBoundTex = -1;
+  sBoundVbo = 0;
+  sBoundIbo = 0;
   glActiveTexture(GL_TEXTURE1);
   glBindTexture(GL_TEXTURE_2D, env.lightmap);
   glActiveTexture(GL_TEXTURE0);
@@ -867,17 +1019,33 @@ void beginWorld(const Camera& cam, const Env& env, bool staticGeo) {
   glEnable(GL_CULL_FACE);
   glDisable(GL_BLEND);
   glEnableVertexAttribArray(0); glEnableVertexAttribArray(1); glEnableVertexAttribArray(2); glEnableVertexAttribArray(3);
+  useWorldProgram(false);
+}
+
+static void bindMesh(const Mesh& m, const M4& model) {
+  bool untex = gQ.cheapShaders && m.tex == TEX_WHITE;
+  useWorldProgram(untex);
+  if (sCurWL->model >= 0) glUniformMatrix4fv(sCurWL->model, 1, GL_FALSE, model.m);
+  if (!untex && sBoundTex != m.tex) {
+    sBoundTex = m.tex;
+    glBindTexture(GL_TEXTURE_2D, sTex[m.tex]);
+  }
+  if (sBoundVbo != m.vbo) {
+    sBoundVbo = m.vbo;
+    glBindBuffer(GL_ARRAY_BUFFER, m.vbo);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(Vtx), (void*)0);
+    glVertexAttribPointer(1, 4, GL_BYTE, GL_TRUE, sizeof(Vtx), (void*)12);
+    glVertexAttribPointer(2, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(Vtx), (void*)16);
+    glVertexAttribPointer(3, 2, GL_FLOAT, GL_FALSE, sizeof(Vtx), (void*)20);
+  }
+  if (sBoundIbo != m.ibo) {
+    sBoundIbo = m.ibo;
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, m.ibo);
+  }
 }
 
 void drawMesh(const Mesh& m, const M4& model) {
-  glUniformMatrix4fv(sWorldModelLoc, 1, GL_FALSE, model.m);
-  glBindTexture(GL_TEXTURE_2D, sTex[m.tex]);
-  glBindBuffer(GL_ARRAY_BUFFER, m.vbo);
-  glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, m.ibo);
-  glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(Vtx), (void*)0);
-  glVertexAttribPointer(1, 4, GL_BYTE, GL_TRUE, sizeof(Vtx), (void*)12);
-  glVertexAttribPointer(2, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(Vtx), (void*)16);
-  glVertexAttribPointer(3, 2, GL_FLOAT, GL_FALSE, sizeof(Vtx), (void*)20);
+  bindMesh(m, model);
   glDrawElements(GL_TRIANGLES, m.count, GL_UNSIGNED_SHORT, 0);
   gStats.draws++;
   gStats.tris += m.count / 3;
@@ -893,14 +1061,7 @@ bool meshVisible(const Mesh& m) {
 
 void drawMeshRange(const Mesh& m, const M4& model, int first, int count) {
   if (count <= 0) return;
-  glUniformMatrix4fv(sWorldModelLoc, 1, GL_FALSE, model.m);
-  glBindTexture(GL_TEXTURE_2D, sTex[m.tex]);
-  glBindBuffer(GL_ARRAY_BUFFER, m.vbo);
-  glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, m.ibo);
-  glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(Vtx), (void*)0);
-  glVertexAttribPointer(1, 4, GL_BYTE, GL_TRUE, sizeof(Vtx), (void*)12);
-  glVertexAttribPointer(2, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(Vtx), (void*)16);
-  glVertexAttribPointer(3, 2, GL_FLOAT, GL_FALSE, sizeof(Vtx), (void*)20);
+  bindMesh(m, model);
   glDrawElements(GL_TRIANGLES, count, GL_UNSIGNED_SHORT, (void*)(size_t)(first * 2));
   gStats.draws++;
   gStats.tris += count / 3;
@@ -922,11 +1083,11 @@ void drawSky(const Camera& cam, const Env& env) {
   if (gQ.skip & SKIP_SKY) return;
   disableWorldAttribs();
   glUseProgram(sSkyProg);
-  M4 v = cam.view;
-  um(sSkyProg, "uVP", cam.vp);
-  u3(sSkyProg, "uCam", cam.eye);
-  u3(sSkyProg, "uMoonDir", env.moonDir);
-  u3(sSkyProg, "uFogCol", env.fogCol);
+  const SkyLocs& sl = (sSkyProg == sSkyCheap) ? sSLCheap : sSLFull;
+  um(sl.vp, cam.vp);
+  u3(sl.cam, cam.eye);
+  u3(sl.moonDir, env.moonDir);
+  u3(sl.fogCol, env.fogCol);
   glDisable(GL_CULL_FACE);
   glDepthMask(GL_FALSE);
   glEnable(GL_DEPTH_TEST);
@@ -940,21 +1101,18 @@ void drawSky(const Camera& cam, const Env& env) {
   glDepthMask(GL_TRUE);
   glDepthFunc(GL_LESS);
   gStats.draws++;
-  (void)v;
 }
 
 static void pointsSetup(const Camera& cam, const Env& env, bool additive, float twinkle) {
   disableWorldAttribs();
   glUseProgram(sPointProg);
-  um(sPointProg, "uVP", cam.vp);
-  u3(sPointProg, "uCam", cam.eye);
-  GLint vpdims[4];
-  glGetIntegerv(GL_VIEWPORT, vpdims);
-  u1(sPointProg, "uProj", vpdims[3] / (2.f * std::tan(cam.fov * 0.5f)));
-  u1(sPointProg, "uTime", env.time);
-  u1(sPointProg, "uTwinkle", twinkle);
-  u1(sPointProg, "uFogD", env.fogDensity * 0.8f);
-  u1(sPointProg, "uMaxPt", gQ.maxPointPx);
+  um(sPL.vp, cam.vp);
+  u3(sPL.cam, cam.eye);
+  u1(sPL.proj, (float)cam.viewH / (2.f * std::tan(cam.fov * 0.5f)));
+  u1(sPL.time, env.time);
+  u1(sPL.twinkle, twinkle);
+  u1(sPL.fogD, env.fogDensity * 0.8f);
+  u1(sPL.maxPt, gQ.maxPointPx);
   glEnable(GL_BLEND);
   glBlendFunc(GL_SRC_ALPHA, additive ? GL_ONE : GL_ONE_MINUS_SRC_ALPHA);
   glDepthMask(GL_FALSE);
@@ -971,7 +1129,7 @@ static void pointsEnd() {
 
 void drawPoints(const Camera& cam, const Env& env, const PointVtx* pts, int n, bool additive, float twinkle) {
   if (n <= 0) return;
-  glBindBuffer(GL_ARRAY_BUFFER, sStreamVbo);
+  glBindBuffer(GL_ARRAY_BUFFER, nextStreamVbo());
   glBufferData(GL_ARRAY_BUFFER, n * sizeof(PointVtx), pts, GL_STREAM_DRAW);
   pointsSetup(cam, env, additive, twinkle);
   glDrawArrays(GL_POINTS, 0, n);
@@ -996,16 +1154,37 @@ void drawPointBuffer(const Camera& cam, const Env& env, GLuint vbo, int n, bool 
   pointsEnd();
 }
 
+void drawPointChunks(const Camera& cam, const Env& env, GLuint vbo, const PointChunk* chunks, int nChunks, bool additive, float twinkle) {
+  if (!vbo || nChunks <= 0) return;
+  bool started = false;
+  const float dd2 = cam.drawDist * cam.drawDist;
+  for (int i = 0; i < nChunks; i++) {
+    const PointChunk& c = chunks[i];
+    if (c.count <= 0) continue;
+    float dx = std::max(0.f, std::max(c.bmin.x - cam.eye.x, cam.eye.x - c.bmax.x));
+    float dz = std::max(0.f, std::max(c.bmin.z - cam.eye.z, cam.eye.z - c.bmax.z));
+    if (dx * dx + dz * dz > dd2 || !cam.visible(c.bmin, c.bmax)) continue;
+    if (!started) {
+      glBindBuffer(GL_ARRAY_BUFFER, vbo);
+      pointsSetup(cam, env, additive, twinkle);
+      started = true;
+    }
+    glDrawArrays(GL_POINTS, c.first, c.count);
+    gStats.draws++;
+  }
+  if (started) pointsEnd();
+}
+
 void drawFx(const Camera& cam, const Env& env, const std::vector<FxVtx>& tris, bool additive, int mode) {
   if (tris.empty() || (gQ.skip & SKIP_FX)) return;
   disableWorldAttribs();
   glUseProgram(sFxProg);
-  um(sFxProg, "uVP", cam.vp);
-  u3(sFxProg, "uCam", cam.eye);
-  u1(sFxProg, "uFogD", env.fogDensity * 0.8f);
-  u1(sFxProg, "uTime", env.time);
-  glUniform1i(glGetUniformLocation(sFxProg, "uMode"), mode);
-  glBindBuffer(GL_ARRAY_BUFFER, sStreamVbo);
+  um(sFL.vp, cam.vp);
+  u3(sFL.cam, cam.eye);
+  u1(sFL.fogD, env.fogDensity * 0.8f);
+  u1(sFL.time, env.time);
+  if (sFL.mode >= 0) glUniform1i(sFL.mode, mode);
+  glBindBuffer(GL_ARRAY_BUFFER, nextStreamVbo());
   glBufferData(GL_ARRAY_BUFFER, tris.size() * sizeof(FxVtx), tris.data(), GL_STREAM_DRAW);
   glEnable(GL_BLEND);
   glBlendFunc(GL_SRC_ALPHA, additive ? GL_ONE : GL_ONE_MINUS_SRC_ALPHA);
@@ -1024,40 +1203,58 @@ void drawFx(const Camera& cam, const Env& env, const std::vector<FxVtx>& tris, b
 }
 
 void drawWater(const Camera& cam, const Env& env, float x0, float z0, float x1, float z1, float y, float bank0, float bank1) {
+  float visZ0 = std::max(z0, cam.eye.z - cam.drawDist);
+  float visZ1 = std::min(z1, cam.eye.z + cam.drawDist);
+  if (visZ0 >= visZ1) return;
+  float dx = std::max(0.f, std::max(x0 - cam.eye.x, cam.eye.x - x1));
+  if (dx > cam.drawDist || !cam.visible({x0, y - 0.5f, visZ0}, {x1, y + 0.5f, visZ1})) return;
+
+  // Build static river quad strip once (rebuilt only if river bounds change)
+  const float segLen = 40.f;
+  if (sWaterSegs == 0 || x0 != sWaterX0 || z0 != sWaterZ0 || x1 != sWaterX1 || z1 != sWaterZ1 || y != sWaterY) {
+    sWaterX0 = x0; sWaterZ0 = z0; sWaterX1 = x1; sWaterZ1 = z1; sWaterY = y;
+    std::vector<float> v;
+    sWaterSegs = 0;
+    for (float z = z0; z < z1; z += segLen) {
+      float za = z, zb = std::min(z + segLen, z1);
+      float q[18] = {x0, y, za, x1, y, za, x1, y, zb, x0, y, za, x1, y, zb, x0, y, zb};
+      v.insert(v.end(), q, q + 18);
+      sWaterSegs++;
+    }
+    glBindBuffer(GL_ARRAY_BUFFER, sWaterVbo);
+    glBufferData(GL_ARRAY_BUFFER, v.size() * sizeof(float), v.data(), GL_STATIC_DRAW);
+  }
+  int seg0 = std::max(0, (int)std::floor((visZ0 - z0) / segLen));
+  int seg1 = std::min(sWaterSegs, (int)std::ceil((visZ1 - z0) / segLen));
+  if (seg0 >= seg1) return;
+
   disableWorldAttribs();
   glUseProgram(sWaterProg);
-  um(sWaterProg, "uVP", cam.vp);
-  u3(sWaterProg, "uCam", cam.eye);
-  u3(sWaterProg, "uMoonDir", env.moonDir);
-  u3(sWaterProg, "uFogCol", env.fogCol);
-  u1(sWaterProg, "uFogD", env.fogDensity);
-  u1(sWaterProg, "uTime", env.time);
-  glUniform2f(glGetUniformLocation(sWaterProg, "uLMOrigin"), env.lmOrigin.x, env.lmOrigin.y);
-  glUniform2f(glGetUniformLocation(sWaterProg, "uLMInv"), env.lmInvSize.x, env.lmInvSize.y);
-  glUniform2f(glGetUniformLocation(sWaterProg, "uBank"), bank0, bank1);
-  glUniform1i(glGetUniformLocation(sWaterProg, "uLM"), 1);
-  glUniform1i(glGetUniformLocation(sWaterProg, "uRiv"), 2);
+  const WaterLocs& wl = (sWaterProg == sWaterCheap) ? sWtLCheap : sWtLFull;
+  um(wl.vp, cam.vp);
+  u3(wl.cam, cam.eye);
+  u3(wl.moonDir, env.moonDir);
+  u3(wl.fogCol, env.fogCol);
+  u1(wl.fogD, env.fogDensity);
+  u1(wl.time, env.time);
+  if (wl.lmOrigin >= 0) glUniform2f(wl.lmOrigin, env.lmOrigin.x, env.lmOrigin.y);
+  if (wl.lmInv >= 0) glUniform2f(wl.lmInv, env.lmInvSize.x, env.lmInvSize.y);
+  if (wl.bank >= 0) glUniform2f(wl.bank, bank0, bank1);
+  if (wl.lm >= 0) glUniform1i(wl.lm, 1);
+  if (wl.riv >= 0) glUniform1i(wl.riv, 2);
   glActiveTexture(GL_TEXTURE2);
   glBindTexture(GL_TEXTURE_2D, sTex[TEX_RIVER]);
   glActiveTexture(GL_TEXTURE1);
   glBindTexture(GL_TEXTURE_2D, env.lightmap);
   glActiveTexture(GL_TEXTURE0);
-  // a strip of quads so the far end isn't one huge triangle (helps precision on GLES2 GPUs)
-  std::vector<float> v;
-  for (float z = z0; z < z1; z += 40.f) {
-    float za = z, zb = std::min(z + 40.f, z1);
-    float q[18] = {x0, y, za, x1, y, za, x1, y, zb, x0, y, za, x1, y, zb, x0, y, zb};
-    v.insert(v.end(), q, q + 18);
-  }
-  glBindBuffer(GL_ARRAY_BUFFER, sStreamVbo);
-  glBufferData(GL_ARRAY_BUFFER, v.size() * sizeof(float), v.data(), GL_STREAM_DRAW);
+  glBindBuffer(GL_ARRAY_BUFFER, sWaterVbo);
   glEnable(GL_DEPTH_TEST);
   glDepthMask(GL_TRUE);
   glDisable(GL_CULL_FACE);
   glDisable(GL_BLEND);
   glEnableVertexAttribArray(0);
   glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 12, (void*)0);
-  glDrawArrays(GL_TRIANGLES, 0, (GLsizei)(v.size() / 3));
+  glDrawArrays(GL_TRIANGLES, seg0 * 6, (seg1 - seg0) * 6);
   gStats.draws++;
   glDisableVertexAttribArray(0);
   glEnable(GL_CULL_FACE);
@@ -1109,7 +1306,7 @@ void drawScreenTint(float r, float g, float b, float a) {
   if (a <= 0.001f) return;
   disableWorldAttribs();
   glUseProgram(sTintProg);
-  glUniform4f(glGetUniformLocation(sTintProg, "uCol"), r, g, b, a);
+  if (sTL.col >= 0) glUniform4f(sTL.col, r, g, b, a);
   glDisable(GL_DEPTH_TEST);
   glEnable(GL_BLEND);
   glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);

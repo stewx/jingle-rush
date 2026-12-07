@@ -87,6 +87,7 @@ extern WarpStats gWarpStats;
 extern const MeshWarp* gWarp;
 void destroy(Model& m);
 GLuint makeTexture(int w, int h, const uint8_t* rgba, bool mips, bool repeat);
+void updateTextureArea(GLuint tex, int x, int y, int w, int h, const uint8_t* rgba, bool opaque);
 // init() starts generating the textures (on worker threads in the cabinet build);
 // finishTextures() waits for them and uploads them. Call it before drawing anything.
 void startTextures();
@@ -97,6 +98,7 @@ GLuint makeAlphaTexture(int w, int h, const uint8_t* a);
 struct Camera {
   V3 eye, at;
   float fov = 1.1f, aspect = 16.f / 9.f, znear = 0.3f, zfar = 420.f, drawDist = 250.f;
+  int viewH = 720;
   M4 view, proj, vp;
   V4 planes[6];
   void update();
@@ -128,9 +130,11 @@ void drawSky(const Camera& cam, const Env& env);
 
 // Point sprites: glows, snow, particles. size in world meters.
 struct PointVtx { float x, y, z, size; uint8_t r, g, b, a; float seed; };
+struct PointChunk { int first = 0, count = 0; V3 bmin, bmax; };
 void drawPoints(const Camera& cam, const Env& env, const PointVtx* pts, int n, bool additive, float twinkle);
 GLuint makePointBuffer(const std::vector<PointVtx>& pts);
 void drawPointBuffer(const Camera& cam, const Env& env, GLuint vbo, int n, bool additive, float twinkle);
+void drawPointChunks(const Camera& cam, const Env& env, GLuint vbo, const PointChunk* chunks, int nChunks, bool additive, float twinkle);
 
 // Flat FX quads (shadows, glowing rings, light pools).
 enum FxMode { FX_DISC = 0, FX_RING = 1, FX_SOLID = 2, FX_BEAM = 3 };

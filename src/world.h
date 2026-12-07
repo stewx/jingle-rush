@@ -66,6 +66,7 @@ struct World {
   Model model;
   GLuint glowSteady = 0, glowTwinkle = 0;
   int glowSteadyN = 0, glowTwinkleN = 0;
+  std::vector<gfx::PointChunk> glowSteadyChunks, glowTwinkleChunks;
   GLuint lightmap = 0;
   V2 lmOrigin, lmInvSize;
   std::vector<Box2> boxes;
@@ -90,9 +91,11 @@ struct World {
   std::vector<Prop> props;
   std::vector<Model> propModels, propModelsLow;  // one batch per block (near / far detail)
   std::vector<std::vector<int>> blockProps;        // prop indices per block, in batch order
+  std::vector<int> blockDead;                      // count of broken props per block (0 => draw whole mesh)
   std::vector<gfx::PointVtx> propGlowAll, propTwAll;  // glow sprites of every prop (dead ones filtered on upload)
   GLuint propGlow = 0, propTwinkle = 0;
   int propGlowN = 0, propTwinkleN = 0;
+  std::vector<gfx::PointChunk> propGlowChunks, propTwinkleChunks;
   LightPainter* lp = nullptr;
   V3 startPos;
   float startYaw = 0;
@@ -138,6 +141,9 @@ struct World {
   // ground lookups (called thousands of times a frame for draped shadows and glows)
   std::vector<int> gridRaised[kGrid][kGrid];
   std::vector<int> gridRamps[kGrid][kGrid];
+  static const int kTerrainN = 256;
+  std::vector<float> terrainLut;  // bilinear-interpolated heightfield over [gridOrigin, gridOrigin + kGrid*gridCell]
+  float terrainExact(float x, float z) const;
   bool groundGridReady = false;
   void buildGrid();
 };

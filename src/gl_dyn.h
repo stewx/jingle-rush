@@ -12,6 +12,7 @@
   X(PFNGLCLEARPROC, glClear) X(PFNGLCLEARCOLORPROC, glClearColor) X(PFNGLCOMPILESHADERPROC, glCompileShader)         \
   X(PFNGLCREATEPROGRAMPROC, glCreateProgram) X(PFNGLCREATESHADERPROC, glCreateShader)                                \
   X(PFNGLDELETEBUFFERSPROC, glDeleteBuffers) X(PFNGLDEPTHFUNCPROC, glDepthFunc) X(PFNGLDEPTHMASKPROC, glDepthMask)   \
+  X(PFNGLDEPTHRANGEFPROC, glDepthRangef)                                                                             \
   X(PFNGLDISABLEPROC, glDisable) X(PFNGLDISABLEVERTEXATTRIBARRAYPROC, glDisableVertexAttribArray)                    \
   X(PFNGLDRAWARRAYSPROC, glDrawArrays) X(PFNGLDRAWELEMENTSPROC, glDrawElements) X(PFNGLENABLEPROC, glEnable)         \
   X(PFNGLENABLEVERTEXATTRIBARRAYPROC, glEnableVertexAttribArray) X(PFNGLGENBUFFERSPROC, glGenBuffers)                \
@@ -53,6 +54,7 @@ XT_GL_FUNCS(XT_GL_DECL)
 #define glDeleteBuffers xt_glDeleteBuffers
 #define glDepthFunc xt_glDepthFunc
 #define glDepthMask xt_glDepthMask
+#define glDepthRangef xt_glDepthRangef
 #define glDisable xt_glDisable
 #define glDisableVertexAttribArray xt_glDisableVertexAttribArray
 #define glDrawArrays xt_glDrawArrays

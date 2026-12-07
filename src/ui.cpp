@@ -12,6 +12,7 @@ struct UV {
 };
 
 static GLuint sProg, sVbo, sFont;
+static GLint sLocScale = -1, sLocFont = -1, sLocFlip = -1;
 static std::vector<UV> sVerts;
 static float sW = 1280, sH = 720, sPxPerVirt = 1;
 
@@ -39,7 +40,11 @@ void main() {
 
 bool init() {
   sProg = gfx::makeProgram(kVS, kFS, {"aPos", "aUV", "aFill", "aOut", "aP"});
+  sLocScale = glGetUniformLocation(sProg, "uScale");
+  sLocFont = glGetUniformLocation(sProg, "uFont");
+  sLocFlip = glGetUniformLocation(sProg, "uFlip");
   glGenBuffers(1, &sVbo);
+  sVerts.reserve(2048);
   sFont = gfx::makeAlphaTexture(kFontAtlasW, kFontAtlasH, kFontAtlas);
   return true;
 }
@@ -117,18 +122,23 @@ void text(const char* s, float x, float y, const TextStyle& st) {
   if (st.align == CENTER) x -= w * 0.5f;
   else if (st.align == RIGHT) x -= w;
   if (st.shadowOff > 0 && gfx::gQ.hudShadows) textPass(s, x + st.shadowOff, y + st.shadowOff, st.size, st.shadow, st.shadow, st.shadow, st.outlineW);
-  // outlines of the whole string first, then all fills on top, so a glyph's outline never
-  // paints over its neighbour's face
-  if (st.outlineW > 0) textPass(s, x, y, st.size, st.outline, st.outline, st.outline, st.outlineW);
-  textPass(s, x, y, st.size, st.top, st.bottom, st.outline, 0.f);
+  if (gfx::gQ.cheapShaders) {
+    // single pass (outline + fill together) halves HUD fragment overdraw on Mali GPUs
+    textPass(s, x, y, st.size, st.top, st.bottom, st.outline, st.outlineW);
+  } else {
+    // outlines of the whole string first, then all fills on top, so a glyph's outline never
+    // paints over its neighbour's face
+    if (st.outlineW > 0) textPass(s, x, y, st.size, st.outline, st.outline, st.outline, st.outlineW);
+    textPass(s, x, y, st.size, st.top, st.bottom, st.outline, 0.f);
+  }
 }
 
 void end() {
   if (sVerts.empty()) return;
   glUseProgram(sProg);
-  glUniform2f(glGetUniformLocation(sProg, "uScale"), 2.f / sW, 2.f / sH);
-  glUniform1i(glGetUniformLocation(sProg, "uFont"), 0);
-  glUniform1f(glGetUniformLocation(sProg, "uFlip"), gfx::gQ.flipY ? -1.f : 1.f);
+  glUniform2f(sLocScale, 2.f / sW, 2.f / sH);
+  glUniform1i(sLocFont, 0);
+  glUniform1f(sLocFlip, gfx::gQ.flipY ? -1.f : 1.f);
   glActiveTexture(GL_TEXTURE0);
   glBindTexture(GL_TEXTURE_2D, sFont);
   glDisable(GL_DEPTH_TEST);

@@ -61,7 +61,7 @@ Rng rng(20261224);
 struct Particle { V3 p, v; float life, maxLife, size, grav, drag; C4 c; bool add; };
 std::vector<Particle> parts;
 std::vector<gfx::PointVtx> ptsAdd, ptsAlpha, dynGlow;
-struct Flake { V3 p; float s, ph; };
+struct Flake { V3 p; float s, ph, sn, cs; };
 std::vector<Flake> flakes;
 std::vector<gfx::FxVtx> fxShadow, fxGlow, fxRing, fxBeam;
 float boostFlare = 0;  // 1 right when a boost starts, fades out (bigger flames)
@@ -617,13 +617,16 @@ void updateCars(float dt) {
       c.speed = 0;
       continue;
     }
-    V3 f = fwdOf(c.yaw);
+    V3 f = fwdOf(c.yaw), r = rightOf(c.yaw);
     // look ahead for the sleigh / other cars
     float want = c.cruise * (c.damage == 2 ? 0.6f : c.damage == 1 ? 0.85f : 1.f);  // wrecks limp along
     auto blockCheck = [&](V3 o, float rad) {
-      V3 d = o - c.pos;
-      float ahead = dot(d, f), side = std::fabs(dot(d, rightOf(c.yaw)));
-      if (ahead > 0 && ahead < 14 && side < rad) want = std::min(want, std::max(0.f, (ahead - 5.f) * 1.4f));
+      float dx = o.x - c.pos.x, dz = o.z - c.pos.z;
+      if (std::fabs(dx) > 15.f || std::fabs(dz) > 15.f) return;
+      float ahead = dx * f.x + dz * f.z;
+      if (ahead <= 0 || ahead >= 14.f) return;
+      float side = std::fabs(dx * r.x + dz * r.z);
+      if (side < rad) want = std::min(want, std::max(0.f, (ahead - 5.f) * 1.4f));
     };
     blockCheck(sl.pos, 2.6f);
     for (const Car& o : cars) if (&o != &c) blockCheck(o.pos, 1.7f);
@@ -706,11 +709,13 @@ void updateCars(float dt) {
 }
 
 void updateElves(float dt) {
+  float spd = lenXZ(sl.vel);
   for (Elf& e : elves) {
     V3 d = e.pos - sl.pos;
     d.y = 0;
-    float dist = len(d);
-    float spd = lenXZ(sl.vel);
+    float d2 = d.x * d.x + d.z * d.z;
+    if (!e.air && d2 > 130.f * 130.f) continue;  // off-screen far pedestrians don't need collision/ground queries
+    float dist = std::sqrt(d2);
     if (!e.air && dist < 9.f && spd > 6.f && e.cool <= 0) {
       // dive out of the way, perpendicular to the sleigh's path
       // pick a dive direction whose path and landing spot are clear of buildings/walls
@@ -1181,23 +1186,35 @@ void updateParticles(float dt) {
 
 void initSnow() {
   flakes.resize(1400);
-  for (auto& f : flakes) { f.p = V3(rng.range(-50, 50), rng.range(0, 40), rng.range(-50, 50)); f.s = rng.range(0.05f, 0.14f); f.ph = rng.range(0, 6.28f); }
+  for (auto& f : flakes) {
+    f.p = V3(rng.range(-50, 50), rng.range(0, 40), rng.range(-50, 50));
+    f.s = rng.range(0.05f, 0.14f);
+    f.ph = rng.range(0, 6.28f);
+    f.sn = std::sin(f.ph);
+    f.cs = std::cos(f.ph);
+  }
 }
 
 void updateSnow(float dt) {
   V3 c = cam.eye;
-  for (auto& f : flakes) {
+  int n = std::min((int)flakes.size(), gfx::gQ.flakes);
+  float sx = std::sin(G.time * 0.7f) * 0.6f * dt, cx = std::cos(G.time * 0.7f) * 0.6f * dt;
+  float cz = std::cos(G.time * 0.5f) * 0.4f * dt, sz = std::sin(G.time * 0.5f) * 0.4f * dt;
+  float windX = 0.5f * dt;
+  auto wrap = [](float& v, float center, float half) {
+    if (v < center - half) v += half * 2;
+    else if (v > center + half) v -= half * 2;
+    if (v < center - half || v > center + half) v = center + std::fmod(v - center, half);
+  };
+  for (int i = 0; i < n; i++) {
+    Flake& f = flakes[i];
     f.p.y -= (1.4f + f.s * 6.f) * dt;
-    f.p.x += std::sin(G.time * 0.7f + f.ph) * 0.6f * dt + 0.5f * dt;
-    f.p.z += std::cos(G.time * 0.5f + f.ph) * 0.4f * dt;
-    // wrap into a 100x40x100 box around the camera
-    auto wrap = [](float& v, float center, float half) {
-      while (v < center - half) v += half * 2;
-      while (v > center + half) v -= half * 2;
-    };
-    wrap(f.p.x, c.x, 50); wrap(f.p.z, c.z, 50);
-    if (f.p.y < c.y - 15) f.p.y += 40;
-    if (f.p.y > c.y + 25) f.p.y -= 40;
+    // sin(a + ph) = sin(a)*cos(ph) + cos(a)*sin(ph); cos(b + ph) = cos(b)*cos(ph) - sin(b)*sin(ph)
+    f.p.x += sx * f.cs + cx * f.sn + windX;
+    f.p.z += cz * f.cs - sz * f.sn;
+    wrap(f.p.x, c.x, 50.f); wrap(f.p.z, c.z, 50.f);
+    if (f.p.y < c.y - 15.f) f.p.y += 40.f;
+    else if (f.p.y > c.y + 25.f) f.p.y -= 40.f;
   }
 }
 
@@ -1361,6 +1378,7 @@ void drawWorld3D(int sw, int sh) {
   glClearColor(env.fogCol.x, env.fogCol.y, env.fogCol.z, 1);
   glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
   cam.aspect = (float)sw / (float)std::max(1, sh);
+  cam.viewH = std::max(1, sh);
   cam.drawDist = gfx::gQ.drawDist;
   env.fogDensity = 0.0062f * std::max(1.f, 250.f / gfx::gQ.drawDist);  // thicker fog hides the shorter draw distance
   cam.update();
@@ -1392,17 +1410,17 @@ void drawWorld3D(int sw, int sh) {
   for (const Debris& d : debris) gfx::drawModel(*d.m, M4::translate(d.p) * rotOf(d.ang) * M4::scale({d.scale, d.scale, d.scale}), false);
   for (const Skater& k : skaters) {
     V3 p = k.c + V3(std::cos(k.a) * k.r, 0, std::sin(k.a) * k.r);
-    if (lenXZ(p - cam.eye) > 120) continue;
+    if (lenXZ(p - cam.eye) > 120 || !cam.visible(p - V3(1.5f, 0, 1.5f), p + V3(1.5f, 2.5f, 1.5f))) continue;
     V3 tang(-std::sin(k.a) * signf(k.w), 0, std::cos(k.a) * signf(k.w));
     float yaw = yawOf(tang) + k.spin * k.spin * 9.f;
     gfx::drawModel(pedModel(k.model), M4::translate(p) * M4::rotY(yaw) * M4::rotZ(0.25f * signf(k.w)), false);
   }
   for (const Elf& e : elves) {
-    if (lenXZ(e.pos - cam.eye) > 120) continue;
+    if (lenXZ(e.pos - cam.eye) > 120 || !cam.visible(e.pos - V3(1.2f, 0, 1.2f), e.pos + V3(1.2f, 2.5f, 1.2f))) continue;
     gfx::drawModel(pedModel(e.model), M4::translate(e.pos) * M4::rotY(e.yaw), false);
   }
   for (const Snowman& s : snowmen) {
-    if (!s.alive || lenXZ(s.pos - cam.eye) > 150) continue;
+    if (!s.alive || lenXZ(s.pos - cam.eye) > 150 || !cam.visible(s.pos - V3(1.5f, 0, 1.5f), s.pos + V3(1.5f, 3.0f, 1.5f))) continue;
     gfx::drawModel(mSnowman, M4::translate(s.pos) * M4::rotY(s.yaw), false);
   }
   // target marker arrow (bobbing, spinning, pointing down at the roof)
@@ -1428,7 +1446,7 @@ void drawWorld3D(int sw, int sh) {
     gfx::fxQuadFlat(fxGlow, c.pos - f * 2.8f + V3(0, 0.06f, 0), 1.4f, 1.0f, c.yaw, C4(255, 30, 20, 90));
   }
   for (const Elf& e : elves) {
-    if (lenXZ(e.pos - cam.eye) > 80) continue;
+    if (lenXZ(e.pos - cam.eye) > 80 || !cam.visible(e.pos - V3(1.f, 0.5f, 1.f), e.pos + V3(1.f, 1.f, 1.f))) continue;
     float gh = world.groundHeight(e.pos.x, e.pos.z);
     gfx::fxQuadFlat(fxShadow, V3(e.pos.x, gh + 0.05f, e.pos.z), 0.4f, 0.4f, 0, C4(0, 0, 15, 120));
   }
@@ -1505,16 +1523,21 @@ void drawWorld3D(int sw, int sh) {
     gfx::drawPoints(cam, env, ptsAlpha.data(), (int)ptsAlpha.size(), false, 0);
     gfx::drawPoints(cam, env, ptsAdd.data(), (int)ptsAdd.size(), true, 0);
   }
-  // ---- falling snow
-  ptsAlpha.clear();
-  for (int i = 0; i < (int)flakes.size() && i < gfx::gQ.flakes; i++) {
-    const Flake& f = flakes[i];
-    ptsAlpha.push_back({f.p.x, f.p.y, f.p.z, f.s, 240, 245, 255, 200, f.ph});
+  // ---- falling snow (cull flakes behind the camera before uploading)
+  if (!(gfx::gQ.skip & gfx::SKIP_SNOW)) {
+    ptsAlpha.clear();
+    V3 camFwd = norm(cam.at - cam.eye);
+    int nf = std::min((int)flakes.size(), gfx::gQ.flakes);
+    for (int i = 0; i < nf; i++) {
+      const Flake& f = flakes[i];
+      if (dot(f.p - cam.eye, camFwd) < 0.5f) continue;
+      ptsAlpha.push_back({f.p.x, f.p.y, f.p.z, f.s, 240, 245, 255, 200, f.ph});
+    }
+    gfx::drawPoints(cam, env, ptsAlpha.data(), (int)ptsAlpha.size(), false, 0);
   }
-  if (!(gfx::gQ.skip & gfx::SKIP_SNOW)) gfx::drawPoints(cam, env, ptsAlpha.data(), (int)ptsAlpha.size(), false, 0);
 
-  // guide arrow floating ahead of the sleigh: drawn last over a cleared depth buffer, so a
-  // building beside the road can never hide it (it still shades itself correctly)
+  // guide arrow floating ahead of the sleigh: drawn last in the front 0.5% of the depth range
+  // (avoids a mid-frame depth clear on tile-based GPUs while still self-occluding cleanly)
   if (playing && (G.target >= 0 || G.toWorkshop)) {
     V3 g = guidePoint();
     float gy = yawOf(g - sl.pos);
@@ -1526,8 +1549,9 @@ void drawWorld3D(int sw, int sh) {
     glDisable(GL_BLEND);
     glEnable(GL_DEPTH_TEST);
     glDepthMask(GL_TRUE);
-    glClear(GL_DEPTH_BUFFER_BIT);
+    glDepthRangef(0.0f, 0.005f);
     gfx::drawModel(G.toWorkshop ? mArrowGold : mArrow, am, false);
+    glDepthRangef(0.0f, 1.0f);
   }
 }
 
@@ -1618,15 +1642,18 @@ void drawMinimap(float cx, float cy, float R) {
   V2 c(cx, cy);
   auto M = [&](V3 p) { V3 d = p - sl.pos; return V2(cx + (d.x * r.x + d.z * r.z) * s, cy - (d.x * f.x + d.z * f.z) * s); };
   // frame + background
-  ui::arc(cx, cy, R + 4, R + 9, 0, 2 * kPi, C4(10, 10, 30, 200), 48);
-  ui::arc(cx, cy, R, R + 4, 0, 2 * kPi, C4(255, 215, 90), 48);
-  ui::arc(cx, cy, 0, R, 0, 2 * kPi, C4(12, 22, 52, 215), 48);
+  ui::arc(cx, cy, R + 4, R + 9, 0, 2 * kPi, C4(10, 10, 30, 200), 32);
+  ui::arc(cx, cy, R, R + 4, 0, 2 * kPi, C4(255, 215, 90), 32);
+  ui::arc(cx, cy, 0, R, 0, 2 * kPi, C4(12, 22, 52, 215), 32);
   auto cells = [&](float x0, float z0, float x1, float z1, C4 col) {
-    const float cs = 8.f;
-    for (float z = z0; z < z1; z += cs)
-      for (float x = x0; x < x1; x += cs) {
-        float xe = std::min(x + cs, x1), ze = std::min(z + cs, z1);
-        V3 mid((x + xe) / 2, 0, (z + ze) / 2);
+    if (x1 < sl.pos.x - range || x0 > sl.pos.x + range || z1 < sl.pos.z - range || z0 > sl.pos.z + range) return;
+    const float cs = 16.f;
+    float sx0 = std::max(x0, sl.pos.x - range), sx1 = std::min(x1, sl.pos.x + range);
+    float sz0 = std::max(z0, sl.pos.z - range), sz1 = std::min(z1, sl.pos.z + range);
+    for (float z = sz0; z < sz1; z += cs)
+      for (float x = sx0; x < sx1; x += cs) {
+        float xe = std::min(x + cs, sx1), ze = std::min(z + cs, sz1);
+        V3 mid((x + xe) * 0.5f, 0, (z + ze) * 0.5f);
         if (lenXZ(mid - sl.pos) > range) continue;
         if (len(M(mid) - c) > R - 4) continue;
         ui::quad(M(V3(x, 0, z)), M(V3(xe + 0.5f, 0, z)), M(V3(xe + 0.5f, 0, ze + 0.5f)), M(V3(x, 0, ze + 0.5f)), col, col, col, col);
