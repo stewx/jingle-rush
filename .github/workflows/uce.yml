@@ -1,0 +1,51 @@
+# Build the Legends Ultimate add-on (build/alu/JingleRush.UCE) in the same Docker
+# toolchain as `npm run alu`. Every run uploads the UCE as a workflow artifact;
+# pushing a v* tag also attaches it to a GitHub release.
+name: Build UCE
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write  # for attaching the UCE to a release on tag pushes
+
+jobs:
+  uce:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      # The toolchain image (Debian 10 cross-compiler + SDL2) is cached between runs.
+      - name: Build toolchain image
+        uses: docker/build-push-action@v6
+        with:
+          context: tools/alu
+          tags: xmas-taxi-alu
+          load: true
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Cross-compile core and pack UCE
+        run: |
+          docker run --rm -v "$PWD:/src" -w /src xmas-taxi-alu \
+            sh -c "sh tools/alu/build_alu.sh && python3 tools/alu/make_uce.py"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: JingleRush-UCE
+          path: |
+            build/alu/JingleRush.UCE
+            build/alu/xmas_taxi_libretro.debug.so
+          if-no-files-found: error
+
+      - name: Attach to release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: build/alu/JingleRush.UCE
