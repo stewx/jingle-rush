@@ -7,7 +7,7 @@ enum Sfx { SFX_DELIVER, SFX_PICKUP, SFX_CRASH, SFX_HORN, SFX_BEEP, SFX_TIMEUP, S
 namespace audio {
 bool init();
 void render(float* interleavedStereo, int frames);  // pull mode for the libretro core
-const int kSampleRate = 44100;
+const int kSampleRate = 48000;
 void play(Sfx s, float vol = 1.f, float pitch = 1.f);
 void setMusic(float volume, float tempoMul = 1.f);
 // speed01: 0..1 normalized speed; drift/boost/air flags drive loops; engine: the sleigh's motor

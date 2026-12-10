@@ -2141,10 +2141,18 @@ void gameDrawLoading(int sw, int sh, float progress, const char* label, float ti
     ui::rect(bx + fw - std::min(6.f, fw), by, std::min(6.f, fw), bh, C4(255, 245, 190, 210));
   }
 
+  // Animated spinner next to status label
+  const float spX = bx + 16.f, spY = by + bh + 31.f;
+  const float spinA = -time * 5.2f;
+  ui::arc(spX, spY, 10.f, 15.f, 0.f, 2.f * kPi, C4(255, 225, 140, 50), 18);
+  ui::arc(spX, spY, 10.f, 15.f, spinA + 1.1f, spinA + 2.8f, C4(220, 48, 52, 200), 10);
+  ui::arc(spX, spY, 10.f, 15.f, spinA, spinA + 1.3f, C4(255, 226, 105, 255), 10);
+  ui::arc(spX + std::cos(spinA) * 12.5f, spY - std::sin(spinA) * 12.5f, 0.f, 3.6f, 0.f, 2.f * kPi, C4(255, 252, 230, 255), 8);
+
   // Status label + percentage
   ui::TextStyle stLbl = style(26, C4(255, 245, 220), C4(230, 220, 200), C4(10, 16, 40), 3, ui::LEFT);
   stLbl.shadowOff = 2;
-  ui::text(label && label[0] ? label : "LOADING THE SLEIGH...", bx, by + bh + 18.f, stLbl);
+  ui::text(label && label[0] ? label : "LOADING THE SLEIGH...", bx + 42.f, by + bh + 18.f, stLbl);
 
   char pct[16];
   snprintf(pct, sizeof pct, "%d%%", (int)(p * 100.f + 0.5f));

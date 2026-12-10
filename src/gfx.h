@@ -23,7 +23,10 @@ struct Stats { int draws = 0, tris = 0; };
 extern Stats gStats;
 
 // TEX_RIVER: r = ice-edge noise, g = ice cracks, b = flow streaks, a = snow patches (water shader)
+#ifndef XT_TEX_ENUM
+#define XT_TEX_ENUM
 enum Tex { TEX_WHITE, TEX_SNOW, TEX_ROAD, TEX_SIDEWALK, TEX_FACADE, TEX_SHOP, TEX_HOUSE, TEX_BRICK, TEX_ROOF, TEX_RIVER, TEX_COUNT };
+#endif
 
 struct Mesh {
   GLuint vbo = 0, ibo = 0;

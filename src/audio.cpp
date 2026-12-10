@@ -16,7 +16,7 @@ static std::mutex sMixLock;
 
 namespace audio {
 
-static const int kRate = 44100;
+static const int kRate = kSampleRate;
 static SDL_AudioDeviceID sDev = 0;
 
 enum Wave { W_SQUARE, W_TRI, W_SINE, W_NOISE, W_SAW };
