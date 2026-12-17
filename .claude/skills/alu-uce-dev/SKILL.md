@@ -197,6 +197,17 @@ long (~14 m in town, ~26 m outside) and re-check the `[prof]` lines.
   out of memory and the game died with no crash log.
 - **`RETRO_ENVIRONMENT_SET_AUDIO_CALLBACK` returns true but the callback is never called.** Don't
   register it.
+- **The sound card runs through dmix** (verified Dec 2026 via `/proc/asound/card0/pcm0p/sub0/hw_params`
+  while retroplayer played: 48 kHz, MMAP_INTERLEAVED, period 1024, buffer 2048, also when the core
+  asked for 44.1 kHz). So the hw status file shows dmix's view (appl_ptr never moves, delay
+  negative) and can't tell you how full retroplayer's queue is. The core now runs at 48 kHz.
+- Feeding retroplayer still stuttered/crackled from both the game thread and our own clock-paced
+  thread. Current approach (unverified on hardware yet): open our **own** ALSA stream on `default`
+  (dmix allows a second client) through the already-loaded libasound, ~80 ms buffer, blocking
+  `snd_pcm_writei` from a thread (the DAC paces it, no drift); retroplayer gets silence.
+  `xmas-taxi-audio-retroplayer.txt` on the stick switches back. Log: `[audio] own ALSA ...`.
+- retroplayer prints `Out of sync! (2)` in bursts when fps is ~27-35 and not below ~25. Meaning
+  unknown (probably its 60 Hz video pacing, not audio).
 - Clock pacing can drift against the DAC; some crackle may remain (unresolved). A probe that renders
   the mixer offline to a WAV (`tools/audio_probe.cpp`) proved the mixer itself clean.
 

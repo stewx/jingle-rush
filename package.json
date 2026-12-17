@@ -8,6 +8,7 @@
     "font": "python tools/bake_font.py content/fonts/Bangers-Regular.ttf src/gen/font_atlas.h",
     "alu:image": "docker build -t xmas-taxi-alu tools/alu",
     "alu": "sh tools/alu/build.sh",
+    "alu:release": "sh tools/alu/build.sh --release",
     "alu:lan": "node tools/alu/lan_server.cjs"
   }
 }

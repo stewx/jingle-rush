@@ -14,7 +14,7 @@ using namespace city;
 namespace {
 
 // ------------------------------------------------------------------ tuning
-const float kStartTime = 60.f;
+const float kStartTime = 120.f;
 const float kSleighR = 1.4f;
 const float kMaxSpeed = 34.f;      // m/s (~122 km/h)
 const float kBoostSpeed = 46.f;    // m/s (~165 km/h)
@@ -22,7 +22,7 @@ const float kGravity = 30.f;
 const int kLoad = 5;               // presents per trip
 // Traffic: a pool kept within ~200 m of the sleigh (far cars are recycled to roads near you,
 // out of sight), so the streets around you stay busy without simulating the whole town.
-const int kNumCars = 40;
+const int kNumCars = 28;
 const float kCarNearLod = 50.f;  // full detail closer than this
 using namespace models;  // car types and extras
 struct CarVariant { int type; C4 paint; int extras; int weight; };
@@ -44,8 +44,8 @@ const CarVariant kCarVariants[] = {
     {CAR_PICKUP, C4(45, 85, 140), CARX_TREE, 2},
 };
 const int kCarVariantN = sizeof(kCarVariants) / sizeof(kCarVariants[0]);
-const float kDeliverRadius = 8.f;
-const float kDeliverSpeed = 10.f;  // must slow below this to drop off
+const float kDeliverRadius = 11.f;
+const float kDeliverSpeed = 16.f;  // must slow below this to drop off
 
 // ------------------------------------------------------------------ state
 World world;
@@ -426,7 +426,7 @@ void pickTarget() {
   G.target = best;
   navField();
   navRoute();
-  G.tgtMax = G.tgtTime = 6.f + routeLen / 17.f;
+  G.tgtMax = G.tgtTime = 12.f + routeLen / 10.f;
 }
 
 void startGame() {
@@ -467,7 +467,7 @@ void updateSleigh(float dt, const Input& in, bool controls) {
   if (sl.boosting && !wasBoosting) boostFlare = 1.f;  // ignition burst
   boostFlare = std::max(0.f, boostFlare - dt * 3.f);
   if (sl.boosting) sl.boost = std::max(0.f, sl.boost - dt * 0.33f);
-  else sl.boost = std::min(1.f, sl.boost + dt * 0.12f);
+  else sl.boost = std::min(1.f, sl.boost + dt * 0.22f);
 
   V3 f = fwdOf(sl.yaw);
   float vF = dot(sl.vel, f);
@@ -508,7 +508,7 @@ void updateSleigh(float dt, const Input& in, bool controls) {
     if (thr <= 0 && brk <= 0) vF -= signf(vF) * std::min(std::fabs(vF), 4.f * dt);
     vF -= vF * 0.08f * dt;
     // lateral grip: lower when hard-steering at speed, very low while drifting
-    float grip = lerpf(10.f, 4.5f, std::fabs(steer) * saturate(spd / 30.f));
+    float grip = lerpf(11.f, 6.2f, std::fabs(steer) * saturate(spd / 30.f));
     if (driftBtn) { grip = 1.4f; vF -= signf(vF) * 2.5f * dt; }
     if (world.isIce(sl.pos.x, sl.pos.z)) grip *= 0.12f;  // frozen pond: wheeee
     vR *= std::exp(-grip * dt);
@@ -680,7 +680,7 @@ void updateCars(float dt) {
       V3 rel = sl.vel - fwdOf(c.yaw) * c.speed;
       float vn = dot(rel, nn);
       if (vn < 0) {
-        sl.vel -= nn * (vn * 1.3f);
+        sl.vel -= nn * (vn * 0.9f);
         float impact = -vn;
         c.knock = -nn * (impact * 0.5f);
         c.bump = 0.8f;
@@ -778,8 +778,7 @@ void updateSnowmen(float dt) {
       sl.vel = sl.vel * 0.85f;
       G.shake = std::max(G.shake, 0.3f);
       if (G.phase == PH_PLAY) {
-        G.timeLeft = std::max(0.f, G.timeLeft - 1.f);
-        popTip("SNOWMAN SPLAT! -1 SEC", C4(140, 200, 255));
+        addPoints(10, "SNOWMAN SPLAT!");
       }
     }
   }
@@ -1097,9 +1096,9 @@ void deliver() {
 
   if (G.toWorkshop) {
     G.batch = 0;
-    G.timeLeft += 5.f;
+    G.timeLeft += 15.f;
     popBig("RELOADED!", C4(255, 240, 120), C4(255, 150, 40));
-    popTip("WORKSHOP BONUS +5 SEC", C4(120, 255, 140));
+    popTip("WORKSHOP BONUS +15 SEC", C4(120, 255, 140));
     audio::play(SFX_PICKUP);
     burst(s.door + V3(0, 1, 0), 60, 9.f, 0.6f, true, true);
     pickTarget();
@@ -1108,9 +1107,9 @@ void deliver() {
   float frac = G.tgtTime / G.tgtMax;
   int bonusT;
   const char* rating;
-  if (frac > 0.5f) { bonusT = 6; rating = "SPEEDY!"; }
-  else if (frac > 0.f) { bonusT = 4; rating = "DELIVERED!"; }
-  else { bonusT = 2; rating = "LATE..."; }
+  if (frac > 0.45f) { bonusT = 15; rating = "SPEEDY!"; }
+  else if (frac > 0.f) { bonusT = 10; rating = "DELIVERED!"; }
+  else { bonusT = 7; rating = "LATE..."; }
   int pts = (100 + (int)(saturate(frac) * 400.f)) / 10 * 10;
   G.score += pts;
   G.timeLeft += (float)bonusT;
@@ -1125,7 +1124,7 @@ void deliver() {
     G.toWorkshop = true;
     navField();
     navRoute();
-    G.tgtMax = G.tgtTime = 8.f + routeLen / 17.f;
+    G.tgtMax = G.tgtTime = 14.f + routeLen / 10.f;
     popTip("SACK EMPTY! BACK TO THE WORKSHOP", C4(255, 210, 90));
   } else {
     pickTarget();
@@ -1403,8 +1402,10 @@ void drawWorld3D(int sw, int sh) {
   }
   // traffic
   for (const Car& c : cars) {
-    if (!cam.visible(c.pos - V3(3, 0, 3), c.pos + V3(3, 3, 3))) continue;
-    bool nearCar = lenXZ(c.pos - cam.eye) < kCarNearLod;
+    // cars are visible far down long streets, so cut them off at the fog wall rather than a short fixed range
+    float carD = lenXZ(c.pos - cam.eye);
+    if (carD > cam.drawDist || !cam.visible(c.pos - V3(3, 0, 3), c.pos + V3(3, 3, 3))) continue;
+    bool nearCar = carD < kCarNearLod;
     gfx::drawModel(nearCar ? mCarNear[c.model][c.damage] : mCarFar[c.model], M4::translate(c.pos) * M4::rotY(c.yaw), false);
   }
   for (const Debris& d : debris) gfx::drawModel(*d.m, M4::translate(d.p) * rotOf(d.ang) * M4::scale({d.scale, d.scale, d.scale}), false);
@@ -1860,7 +1861,7 @@ void drawHud(int sw, int sh) {
   if (G.phase == PH_OVER) {
     ui::rect(0, 0, W, H, C4(0, 0, 25, (int)(160 * saturate(G.phaseT * 2))));
     float s = 170.f * (1.f + 0.3f * std::exp(-G.phaseT * 6.f));
-    ui::text("TIME UP!", W * 0.5f, 70, style(s, C4(255, 90, 80), C4(190, 10, 20), C4(255, 255, 255), 7, ui::CENTER));
+    ui::text("TIME'S UP!", W * 0.5f, 70, style(s, C4(255, 90, 80), C4(190, 10, 20), C4(255, 255, 255), 7, ui::CENTER));
     if (G.phaseT > 1.0f) {
       const char* rank = G.score < 1500 ? "NAUGHTY LIST" : G.score < 3500 ? "NICE LIST" : G.score < 6000 ? "JOLLY GOOD SANTA" : "LEGENDARY SANTA!";
       ui::text("YOUR RANK", W * 0.5f, 280, style(40, kYellowT, kYellowB, kOutline, 3, ui::CENTER));

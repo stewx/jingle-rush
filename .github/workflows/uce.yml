@@ -1,6 +1,7 @@
-# Build the Legends Ultimate add-on (build/alu/JingleRush.UCE) in the same Docker
-# toolchain as `npm run alu`. Every run uploads the UCE as a workflow artifact;
-# pushing a v* tag also attaches it to a GitHub release.
+# Build the Legends Ultimate add-on in the same Docker toolchain as `npm run alu`.
+# Every run uploads two workflow artifacts: JingleRush-UCE (release build, no LAN
+# loader or network logging) and JingleRush-UCE-dev (LAN loader + debug core).
+# Pushing a v* tag attaches the release UCE to a GitHub release.
 name: Build UCE
 
 on:
@@ -31,21 +32,30 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-      - name: Cross-compile core and pack UCE
+      # Two UCEs from one compile: the release one (the game core straight under retroplayer,
+      # no LAN loader, no network use) and the dev one (LAN loader + bundled game).
+      - name: Cross-compile core and pack UCEs
         run: |
           docker run --rm -v "$PWD:/src" -w /src xmas-taxi-alu \
-            sh -c "sh tools/alu/build_alu.sh && python3 tools/alu/make_uce.py"
+            sh -c "sh tools/alu/build_alu.sh && python3 tools/alu/make_uce.py --release && python3 tools/alu/make_uce.py"
 
       - uses: actions/upload-artifact@v4
         with:
           name: JingleRush-UCE
+          path: build/alu/release/JingleRush.UCE
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: JingleRush-UCE-dev
           path: |
             build/alu/JingleRush.UCE
             build/alu/xmas_taxi_libretro.debug.so
           if-no-files-found: error
 
+      # Releases get only the loader-free UCE.
       - name: Attach to release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: build/alu/JingleRush.UCE
+          files: build/alu/release/JingleRush.UCE

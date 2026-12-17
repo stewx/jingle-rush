@@ -925,132 +925,102 @@ static void* audioThreadMain(void*) {
   return nullptr;
 }
 
-// ------------------------------------------------------------------ ALSA monitor (diagnostics)
-// Watches retroplayer's playback stream through /proc/asound/cardN/pcmNp/sub0/status every ~1 ms:
-// how full the DAC buffer gets, underruns, the real DAC rate, and *when* retroplayer writes to
-// ALSA (during our retro_run, between calls, and the longest pause between writes). If writes
-// only happen between retro_run calls, a frame longer than the ~43 ms buffer always underruns
-// no matter how we feed audio_batch_cb.
-static std::atomic<bool> gInRun{false};
-static pthread_t gAlsaMonThread;
-static bool gAlsaMonOn = false;
-static std::string gAlsaStatusPath;
-static int gAlsaBufFrames = 0;
-struct AlsaWin {
-  int polls = 0, xrunPolls = 0, xruns = 0, lowPolls = 0;
-  long minDelay = 1 << 30, maxDelay = 0;
-  long wroteInRun = 0, wroteOutRun = 0;
-  double maxWriteGapMs = 0, hwFrames = 0, hwMs = 0;
-};
-static std::mutex gAlsaWinLock;
-static AlsaWin gAlsaWin;
+// ------------------------------------------------------------------ own ALSA stream
+// The cabinet's sound card runs through dmix (48 kHz, MMAP, 1024/2048 period/buffer: that's what
+// /proc/asound shows while retroplayer plays), so a second client can open "default" next to
+// retroplayer. We do that from our own thread with a deeper buffer and blocking writes: the DAC
+// itself paces us, so there is no clock drift and no dependence on retroplayer's ~43 ms queue or
+// on when it gets round to writing it. retroplayer is fed silence. A file
+// xmas-taxi-audio-retroplayer.txt on the stick goes back to feeding retroplayer.
+typedef struct _snd_pcm snd_pcm_t;
+static int (*p_snd_pcm_open)(snd_pcm_t**, const char*, int, int);
+static int (*p_snd_pcm_set_params)(snd_pcm_t*, int, int, unsigned, unsigned, int, unsigned);
+static int (*p_snd_pcm_get_params)(snd_pcm_t*, unsigned long*, unsigned long*);
+static long (*p_snd_pcm_writei)(snd_pcm_t*, const void*, unsigned long);
+static int (*p_snd_pcm_recover)(snd_pcm_t*, int, int);
+static int (*p_snd_pcm_close)(snd_pcm_t*);
+static const char* (*p_snd_strerror)(int);
+static snd_pcm_t* gPcm = nullptr;
+static pthread_t gOwnThread;
+static bool gOwnAlsa = false;
+static std::atomic<int> gOwnXruns{0};
+static std::atomic<long> gOwnWritten{0};
+static std::atomic<double> gOwnMaxWriteMs{0};
 
-static bool readAlsaStatus(char* st, size_t stN, long* delay, long* avail, long* hw, long* appl) {
-  int fd = open(gAlsaStatusPath.c_str(), O_RDONLY);
-  if (fd < 0) return false;
-  char buf[1024];
-  int n = (int)read(fd, buf, sizeof(buf) - 1);
-  close(fd);
-  if (n <= 0) return false;
-  buf[n] = 0;
-  *delay = *avail = *hw = *appl = -1;
-  st[0] = 0;
-  for (char* l = buf; l && *l; ) {
-    char* nl = strchr(l, '\n');
-    if (nl) *nl = 0;
-    char key[32];
-    char val[64];
-    if (sscanf(l, " %31[^: ] : %63s", key, val) == 2) {
-      if (!strcmp(key, "state")) snprintf(st, stN, "%s", val);
-      else if (!strcmp(key, "delay")) *delay = atol(val);
-      else if (!strcmp(key, "avail")) *avail = atol(val);
-      else if (!strcmp(key, "hw_ptr")) *hw = atol(val);
-      else if (!strcmp(key, "appl_ptr")) *appl = atol(val);
-    }
-    l = nl ? nl + 1 : nullptr;
+static bool openOwnAlsa() {
+  void* h = RTLD_DEFAULT;  // (that is a null pointer in glibc, so don't test h for "found")
+  if (dlsym(h, "snd_pcm_open")) {
+    printf("[audio] own ALSA: using the libasound retroplayer already loaded\n");
+  } else {
+    h = dlopen("libasound.so.2", RTLD_NOW | RTLD_GLOBAL);
+    if (!h) { const char* e = dlerror(); printf("[audio] own ALSA: libasound not found (%s)\n", e ? e : "?"); return false; }
   }
-  return st[0] != 0;
+#define LOAD(f) p_##f = (decltype(p_##f))dlsym(h, #f); if (!p_##f) { printf("[audio] own ALSA: no %s\n", #f); return false; }
+  LOAD(snd_pcm_open) LOAD(snd_pcm_set_params) LOAD(snd_pcm_get_params) LOAD(snd_pcm_writei)
+  LOAD(snd_pcm_recover) LOAD(snd_pcm_close) LOAD(snd_strerror)
+#undef LOAD
+  const int kPlayback = 0, kS16LE = 2, kRwInterleaved = 3;
+  const char* devs[] = {"default", "plug:dmix"};
+  for (const char* d : devs) {
+    int e = p_snd_pcm_open(&gPcm, d, kPlayback, 0);
+    if (e < 0) { printf("[audio] own ALSA: open '%s' failed: %s\n", d, p_snd_strerror(e)); gPcm = nullptr; continue; }
+    e = p_snd_pcm_set_params(gPcm, kS16LE, kRwInterleaved, 2, audio::kSampleRate, 1, 80000);
+    if (e < 0) {
+      printf("[audio] own ALSA: set_params on '%s' failed: %s\n", d, p_snd_strerror(e));
+      p_snd_pcm_close(gPcm); gPcm = nullptr; continue;
+    }
+    unsigned long buf = 0, per = 0;
+    p_snd_pcm_get_params(gPcm, &buf, &per);
+    printf("[audio] own ALSA stream on '%s': %d Hz, buffer %lu frames (%.0f ms), period %lu\n", d, audio::kSampleRate, buf,
+           buf * 1000.0 / audio::kSampleRate, per);
+    return true;
+  }
+  return false;
 }
 
-static void* alsaMonMain(void*) {
-  long lastAppl = -1, lastHw = -1;
-  double lastWrite = nowMs(), lastHwT = 0;
-  bool wasRunning = false;
+static void* ownAlsaMain(void*) {
+  const int n = 480;  // 10 ms per write
+  static float f[n * 2];
+  static int16_t s[n * 2];
   while (!gAudioQuit.load()) {
-    char st[32];
-    long delay, avail, hw, appl;
-    double t = nowMs();
-    if (!readAlsaStatus(st, sizeof st, &delay, &avail, &hw, &appl)) { usleep(1000); continue; }
-    const bool running = !strcmp(st, "RUNNING"), xrun = !strcmp(st, "XRUN");
-    {
-      std::lock_guard<std::mutex> lk(gAlsaWinLock);
-      AlsaWin& w = gAlsaWin;
-      w.polls++;
-      if (xrun) w.xrunPolls++;
-      if (wasRunning && !running) w.xruns++;  // XRUN, or already re-prepared by retroplayer
-      if (running && delay >= 0) {
-        w.minDelay = std::min(w.minDelay, delay);
-        w.maxDelay = std::max(w.maxDelay, delay);
-        if (delay < 441) w.lowPolls++;  // under 10 ms left in the DAC
-      }
-      if (appl >= 0 && lastAppl >= 0 && appl != lastAppl) {
-        long d = appl - lastAppl;
-        if (d > 0 && d < 1 << 20) (gInRun.load() ? w.wroteInRun : w.wroteOutRun) += d;
-        w.maxWriteGapMs = std::max(w.maxWriteGapMs, t - lastWrite);
-        lastWrite = t;
-      }
-      if (running && hw >= 0 && lastHw >= 0 && hw > lastHw && hw - lastHw < 1 << 20) {
-        w.hwFrames += hw - lastHw;
-        w.hwMs += t - lastHwT;
-      }
+    // retroplayer menu / pause stops retro_run: keep the stream running on silence
+    if (gReady && nowMs() - gLastRunMs.load() < 250) audio::render(f, n);
+    else memset(f, 0, sizeof f);
+    for (int i = 0; i < n * 2; i++) {
+      float v = f[i] * 32767.f;
+      s[i] = (int16_t)(v > 32767.f ? 32767.f : v < -32768.f ? -32768.f : v);
     }
-    wasRunning = running;
-    lastAppl = appl;
-    lastHw = running ? hw : -1;
-    lastHwT = t;
-    usleep(1000);
+    double t0 = nowMs();
+    for (int off = 0; off < n && !gAudioQuit.load();) {
+      long r = p_snd_pcm_writei(gPcm, s + off * 2, n - off);
+      if (r < 0) {
+        gOwnXruns++;
+        r = p_snd_pcm_recover(gPcm, (int)r, 1);
+        if (r < 0) { printf("[audio] own ALSA: write failed: %s\n", p_snd_strerror((int)r)); usleep(10000); }
+        continue;
+      }
+      off += (int)r;
+      gOwnWritten += r;
+    }
+    double ms = nowMs() - t0;
+    if (ms > gOwnMaxWriteMs.load()) gOwnMaxWriteMs = ms;
   }
   return nullptr;
 }
 
-static void startAlsaMonitor() {
-  // find the playback substream retroplayer has open
-  char path[128];
-  for (int c = 0; c < 4 && gAlsaStatusPath.empty(); c++)
-    for (int d = 0; d < 8 && gAlsaStatusPath.empty(); d++) {
-      snprintf(path, sizeof path, "/proc/asound/card%d/pcm%dp/sub0/status", c, d);
-      FILE* f = fopen(path, "r");
-      if (!f) continue;
-      char line[128] = {0};
-      if (fgets(line, sizeof line, f) && strstr(line, "state:")) gAlsaStatusPath = path;  // "closed" when not open
-      fclose(f);
-      if (!gAlsaStatusPath.empty()) {
-        snprintf(path, sizeof path, "/proc/asound/card%d/pcm%dp/sub0/hw_params", c, d);
-        if (FILE* h = fopen(path, "r")) {
-          char l[128];
-          printf("[alsa] %s\n", path);
-          while (fgets(l, sizeof l, h)) {
-            printf("[alsa]   %s", l);
-            sscanf(l, "buffer_size: %d", &gAlsaBufFrames);
-          }
-          fclose(h);
-        }
-      }
-    }
-  if (gAlsaStatusPath.empty()) { printf("[alsa] no running playback stream found in /proc/asound\n"); return; }
-  gAlsaMonOn = pthread_create(&gAlsaMonThread, nullptr, alsaMonMain, nullptr) == 0;
-  printf("[alsa] monitoring %s (buffer %d frames): %s\n", gAlsaStatusPath.c_str(), gAlsaBufFrames, gAlsaMonOn ? "on" : "FAILED");
-}
-
-static void logAlsaWindow() {
-  if (!gAlsaMonOn) return;
-  AlsaWin w;
-  { std::lock_guard<std::mutex> lk(gAlsaWinLock); w = gAlsaWin; gAlsaWin = AlsaWin(); }
-  long wrote = w.wroteInRun + w.wroteOutRun;
-  printf("[alsa] underruns %d (xrun polls %d/%d), DAC fill min %ld max %ld frames, <10ms left %d polls, "
-         "written %ld (%.0f%% during retro_run), longest write gap %.1f ms, DAC rate %.1f Hz\n",
-         w.xruns, w.xrunPolls, w.polls, w.minDelay == 1 << 30 ? -1 : w.minDelay, w.maxDelay, w.lowPolls, wrote,
-         wrote ? 100.0 * w.wroteInRun / wrote : 0.0, w.maxWriteGapMs, w.hwMs > 0 ? w.hwFrames * 1000.0 / w.hwMs : 0.0);
+static bool startOwnAlsa() {
+  std::string st = findStick();
+  struct stat sb;
+  if (!st.empty() && stat((st + "/xmas-taxi-audio-retroplayer.txt").c_str(), &sb) == 0) {
+    printf("[audio] feeding retroplayer (xmas-taxi-audio-retroplayer.txt)\n");
+    return false;
+  }
+  if (!openOwnAlsa()) { printf("[audio] own ALSA stream unavailable: feeding retroplayer\n"); return false; }
+  gAudioQuit = false;
+  gOwnAlsa = pthread_create(&gOwnThread, nullptr, ownAlsaMain, nullptr) == 0;
+  if (!gOwnAlsa) { p_snd_pcm_close(gPcm); gPcm = nullptr; }
+  printf("[audio] own ALSA thread %s\n", gOwnAlsa ? "started (retroplayer gets silence)" : "FAILED");
+  return gOwnAlsa;
 }
 
 static void registerAudioCallback() {
@@ -1077,15 +1047,17 @@ static void startAudioThread() {
 
 static void stopAudioThread() {
   gAudioQuit = true;
-  if (gAlsaMonOn) { pthread_join(gAlsaMonThread, nullptr); gAlsaMonOn = false; }
+  if (gOwnAlsa) {
+    pthread_join(gOwnThread, nullptr);
+    p_snd_pcm_close(gPcm); gPcm = nullptr;
+    gOwnAlsa = false;
+  }
   if (!gAudioThreadOn) return;
   pthread_join(gAudioThread, nullptr);
   gAudioThreadOn = false;
 }
 
 RETRO_API void retro_run(void) {
-  gInRun = true;
-  struct RunFlag { ~RunFlag() { gInRun = false; } } runFlag;
   gLastRunMs = nowMs();
   static bool audioStarted = false;
   static double firstRun = 0;
@@ -1096,8 +1068,7 @@ RETRO_API void retro_run(void) {
   }
   if (!audioStarted && (!gAudioCbMode || gAudioCbCalls.load() > 0 || nowMs() - firstRun > 1500)) {
     audioStarted = true;
-    startAudioThread();
-    startAlsaMonitor();
+    if (!startOwnAlsa()) startAudioThread();
   }
   Input in = readInput();
   // real elapsed time drives the game, so it plays at the right speed at any frame rate
@@ -1198,7 +1169,11 @@ RETRO_API void retro_run(void) {
              gAudioCbMode ? "frontend pulls" : gAudioThreadOn ? "thread" : "game thread", gAudioOffered.load(), gAudioAccepted.load(),
              gAudioAccepted.load() / (double)audio::kSampleRate, tWall / 1000.0, gAudioBackpressure ? ", backpressure" : "",
              gAudioCbMaxUs.load() / 1000.0, gAudioGaps.load(), gAudioCbCalls.load());
-      logAlsaWindow();
+      if (gOwnAlsa) {
+        printf("[audio] own ALSA: wrote %ld frames (%.1f s), underruns %d, longest write %.1f ms\n", gOwnWritten.load(),
+               gOwnWritten.load() / (double)audio::kSampleRate, gOwnXruns.load(), gOwnMaxWriteMs.load());
+        gOwnWritten = 0; gOwnXruns = 0; gOwnMaxWriteMs = 0;
+      }
       gAudioCbMaxUs = 0; gAudioGaps = 0; gAudioOffered = 0; gAudioAccepted = 0; gAudioCbCalls = 0;
       tN = 0; tGame = tRead = tWall = 0;
     }
@@ -1213,7 +1188,7 @@ RETRO_API void retro_run(void) {
     owed += elapsed * audio::kSampleRate;
     while (owed >= 1) {
       int n = owed > 1024 ? 1024 : (int)owed;
-      audioOut(n, gReady);
+      audioOut(n, gReady && !gOwnAlsa);
       owed -= n;
       if (owed > 4096) owed = 0;
     }

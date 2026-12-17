@@ -9,11 +9,18 @@ UCE layout (matches the community packers ultimate_addon / alu_auto_builder):
   [32 bytes  zero]
   [16 bytes  MD5 of the save image]
   [4 MiB ext4 save partition with empty upper/ and work/ dirs (overlay for writes)]
+
+Default: a dev UCE whose emu/ .so is the LAN loader (fetches the newest core from the dev PC
+and streams logs to it), with the game bundled as a fallback.
+--release: no loader and no network use: the game core itself is emu/xmas_taxi_libretro.so.
+Written to build/alu/release/JingleRush.UCE.
 """
 import hashlib, os, shutil, subprocess, sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-OUT = os.path.join(ROOT, 'build', 'alu')
+BUILD = os.path.join(ROOT, 'build', 'alu')  # where build_alu.sh puts the .so files
+RELEASE = '--release' in sys.argv[1:]
+OUT = os.path.join(BUILD, 'release') if RELEASE else BUILD
 STAGE = os.path.join(OUT, 'stage')
 SAVE_SIZE = 4 * 1024 * 1024
 
@@ -32,21 +39,28 @@ def run(*cmd):
 
 
 def main():
-    binary = os.path.join(OUT, 'xmas_taxi_libretro.so')
+    binary = os.path.join(BUILD, 'xmas_taxi_libretro.so')
     # 222x306 portrait, like the community add-on UCEs (made from content/images/poster.png)
     boxart = os.path.join(ROOT, 'tools', 'alu', 'boxart.png')
     if not os.path.exists(binary):
         sys.exit('build the binary first (tools/alu/build_alu.sh)')
+    os.makedirs(OUT, exist_ok=True)
     shutil.rmtree(STAGE, ignore_errors=True)
     for d in ('boxart', 'emu', 'roms', 'save'):
         os.makedirs(os.path.join(STAGE, d))
-    # retroplayer loads the LAN dev loader, which runs the newest core from the dev PC when
-    # tools/alu/lan_server.js is up, else this bundled copy of the game
-    shutil.copy(os.path.join(OUT, 'xmas_taxi_loader.so'), os.path.join(STAGE, 'emu', 'xmas_taxi_libretro.so'))
-    # NOT in emu/ and not *.so: retroplayer loads the first .so it finds in emu/ (it ran the
-    # game directly instead of the loader when both were there)
-    os.makedirs(os.path.join(STAGE, 'game'), exist_ok=True)
-    shutil.copy(binary, os.path.join(STAGE, 'game', 'xmas_taxi_game.bin'))
+    if RELEASE:
+        # the game core straight under retroplayer: no loader, no network
+        shutil.copy(binary, os.path.join(STAGE, 'emu', 'xmas_taxi_libretro.so'))
+        rom_note = "Jingle Rush: the game is emu/xmas_taxi_libretro.so; this file gives retroplayer something to load.\n"
+    else:
+        # retroplayer loads the LAN dev loader, which runs the newest core from the dev PC when
+        # tools/alu/lan_server.cjs is up, else this bundled copy of the game
+        shutil.copy(os.path.join(BUILD, 'xmas_taxi_loader.so'), os.path.join(STAGE, 'emu', 'xmas_taxi_libretro.so'))
+        # NOT in emu/ and not *.so: retroplayer loads the first .so it finds in emu/ (it ran the
+        # game directly instead of the loader when both were there)
+        os.makedirs(os.path.join(STAGE, 'game'), exist_ok=True)
+        shutil.copy(binary, os.path.join(STAGE, 'game', 'xmas_taxi_game.bin'))
+        rom_note = "Jingle Rush: the game is game/xmas_taxi_game.bin (started by the loader emu/xmas_taxi_libretro.so); this file gives retroplayer something to load.\n"
     shutil.copy(os.path.join(ROOT, 'tools', 'alu', 'exec.sh'), os.path.join(STAGE, 'exec.sh'))
     with open(os.path.join(STAGE, 'exec.sh'), 'rb') as f:
         data = f.read().replace(b'\r\n', b'\n')  # never ship CRLF to a /bin/sh
@@ -57,7 +71,7 @@ def main():
     shutil.copy(boxart, os.path.join(STAGE, 'boxart', 'boxart.png'))
     shutil.copy(boxart, os.path.join(STAGE, 'title.png'))  # a real file, like the working community UCEs
     with open(os.path.join(STAGE, 'roms', 'santa.taxi'), 'w') as f:
-        f.write("Jingle Rush: the game is game/xmas_taxi_game.bin (started by the loader emu/xmas_taxi_libretro.so); this file gives retroplayer something to load.\n")
+        f.write(rom_note)
     # match the working community UCEs: dirs 0777, files 0755
     for root, dirs, files in os.walk(STAGE):
         for d in dirs:

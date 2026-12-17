@@ -17,10 +17,17 @@ function sh(cmd, args, opts = {}) { return spawnSync(cmd, args, { stdio: 'pipe',
 
 // ---- warm build container (keeps emscripten cache + avoids container startup each build)
 function ensureContainer() {
-  const st = sh('docker', ['inspect', '-f', '{{.State.Running}}', CONTAINER]);
-  if (st.status === 0 && st.stdout.trim() === 'true') return;
-  if (st.status === 0) sh('docker', ['rm', '-f', CONTAINER]);
   const hostPath = root.replace(/\\/g, '/');
+  // also recreate it when /src is mounted from somewhere else (e.g. the repo was moved or renamed)
+  const st = sh('docker', ['inspect', '-f', '{{.State.Running}}|{{range .Mounts}}{{if eq .Destination "/src"}}{{.Source}}{{end}}{{end}}', CONTAINER],
+    { env: { ...process.env, MSYS_NO_PATHCONV: '1' } });
+  const [running, mounted = ''] = st.stdout.trim().split('|');
+  const sameDir = mounted.replace(/\\/g, '/').toLowerCase() === hostPath.toLowerCase();
+  if (st.status === 0 && running === 'true' && sameDir) return;
+  if (st.status === 0) {
+    if (!sameDir) console.log(`[build] container mounts ${mounted || '(nothing)'}, recreating for ${hostPath}`);
+    sh('docker', ['rm', '-f', CONTAINER]);
+  }
   const r = sh('docker', ['run', '-d', '--name', CONTAINER, '-v', `${hostPath}:/src`, '-v', 'xmas-emcache:/emsdk/upstream/emscripten/cache',
     '-w', '/src', 'emscripten/emsdk', 'sleep', 'infinity'], { env: { ...process.env, MSYS_NO_PATHCONV: '1' } });
   if (r.status !== 0) { console.error(r.stderr); process.exit(1); }
